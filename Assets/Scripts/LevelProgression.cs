@@ -20,6 +20,29 @@ public static class LevelProgression
     // priority over the earned tier and survive scene reloads, including a
     // campaign restart, until the current Play session ends.
     private static int forkliftAppearanceOverride = -1;
+    private static readonly int[] bestRoundScores = new int[MaximumLevel + 1];
+    private static readonly int[] bestRoundTiers = new int[MaximumLevel + 1];
+    private static int remainingLives = 3;
+    private static bool mainMenuVisible = true;
+    private static bool bestScoresVisible;
+    // Enabled by the hidden boxin test code. It lasts for the current
+    // campaign (and therefore survives a normal scene reload), but a new
+    // game or full campaign restart always restores ordinary catching.
+    private static bool boxInEnabled;
+
+    [System.Serializable]
+    public struct ScoreEntry
+    {
+        public string name;
+        public int score;
+        public int forkliftTier;
+    }
+
+    [System.Serializable]
+    private sealed class ScoreTable { public ScoreEntry[] entries; }
+
+    private const string ScoreTableKey = "DPVR.BestScores";
+    private static ScoreEntry[] scoreTable;
 
     public static int CurrentLevel => currentLevel;
     public static bool CanAdvance => currentLevel < MaximumLevel;
@@ -28,6 +51,19 @@ public static class LevelProgression
         forkliftAppearanceOverride >= 1 ? forkliftAppearanceOverride : fullLoadDeliveryCount;
     public static bool HasFullLoadForkliftReward => ForkliftAppearanceTier > 0;
     public static int FullLoadDeliveryCount => fullLoadDeliveryCount;
+    public static int RemainingLives => remainingLives;
+    public static bool IsMainMenuVisible => mainMenuVisible;
+    public static bool IsBestScoresVisible => bestScoresVisible;
+    public static bool IsBoxInEnabled => boxInEnabled;
+    public static int CampaignScore
+    {
+        get
+        {
+            var total = 0;
+            for (var level = 1; level <= MaximumLevel; level++) total += bestRoundScores[level];
+            return total;
+        }
+    }
 
     // Level 1 adopts the former Level-2 tempo. Each following level becomes
     // another 25% faster, while its fall-delay window becomes 25% shorter.
@@ -40,6 +76,11 @@ public static class LevelProgression
     public static void Advance()
     {
         currentLevel = Mathf.Min(MaximumLevel, currentLevel + 1);
+        // Level 1 starts with three lives. Reaching each later level adds a
+        // number of new lives matching that level's ordinal, but never above
+        // five through Level 4. The final level alone allows up to ten.
+        var lifeCap = currentLevel >= MaximumLevel ? 10 : 5;
+        remainingLives = Mathf.Min(lifeCap, remainingLives + currentLevel);
     }
 
     /// <summary>
@@ -84,10 +125,129 @@ public static class LevelProgression
         return true;
     }
 
+    /// <summary>
+    /// Activates the typed box-in test mode for the current campaign. Every
+    /// parcel is then treated as caught when it reaches its discharge zone,
+    /// regardless of whether the forklift is beneath it.
+    /// </summary>
+    public static void EnableBoxIn()
+    {
+        boxInEnabled = true;
+    }
+
     public static void RestartCampaign()
     {
+        // A full campaign reset is the clean boundary for bomb marks and
+        // temporary speed penalties. Do not call this for a simple retry.
+        BombHazardController.ClearCampaignEndConsequences();
         currentLevel = 1;
         fullLoadDeliveryCount = 0;
+        System.Array.Clear(bestRoundScores, 0, bestRoundScores.Length);
+        System.Array.Clear(bestRoundTiers, 0, bestRoundTiers.Length);
+        remainingLives = 3;
+        boxInEnabled = false;
+    }
+
+    public static void BeginNewGame()
+    {
+        RestartCampaign();
+        mainMenuVisible = false;
+        bestScoresVisible = false;
+    }
+
+    public static void ReturnToMainMenu()
+    {
+        RestartCampaign();
+        mainMenuVisible = true;
+        bestScoresVisible = false;
+    }
+
+    public static void ShowBestScores(bool visible) => bestScoresVisible = visible;
+
+    public static void RecordRoundScore(int score)
+    {
+        score = Mathf.Max(0, score);
+        var tier = ForkliftAppearanceTier;
+        if (score > bestRoundScores[currentLevel] ||
+            (score == bestRoundScores[currentLevel] && tier > bestRoundTiers[currentLevel]))
+        {
+            bestRoundScores[currentLevel] = score;
+            bestRoundTiers[currentLevel] = tier;
+        }
+    }
+
+    public static bool RegisterFailedAttempt()
+    {
+        remainingLives = Mathf.Max(0, remainingLives - 1);
+        var isGameOver = remainingLives == 0;
+        if (isGameOver)
+        {
+            BombHazardController.ClearCampaignEndConsequences();
+        }
+
+        return isGameOver;
+    }
+
+    /// <summary>
+    /// A manual restart from the pause menu is an abandoned attempt, so it
+    /// consumes the same single life as an unsuccessful round. The failure
+    /// overlay already calls RegisterFailedAttempt before its Restart button
+    /// appears and must therefore not call this a second time.
+    /// </summary>
+    public static void RegisterManualRestart()
+    {
+        remainingLives = Mathf.Max(0, remainingLives - 1);
+    }
+
+    public static void ClearFailedAttemptsForCurrentLevel()
+    {
+        // The fifth completed round is the end of the whole game. Remove
+        // accumulated bomb effects before the final outcome is displayed;
+        // ordinary completed levels deliberately keep their current state.
+        if (currentLevel >= MaximumLevel)
+        {
+            BombHazardController.ClearCampaignEndConsequences();
+        }
+    }
+
+    public static ScoreEntry[] GetBestScores()
+    {
+        EnsureScoreTable();
+        return scoreTable;
+    }
+
+    public static bool IsCampaignScoreInTopTen()
+    {
+        EnsureScoreTable();
+        return CampaignScore > 0 && (scoreTable.Length < 10 || CampaignScore > scoreTable[scoreTable.Length - 1].score);
+    }
+
+    public static void SubmitCampaignScore(string playerName)
+    {
+        EnsureScoreTable();
+        playerName = string.IsNullOrWhiteSpace(playerName) ? "Player" : playerName.Trim();
+        if (playerName.Length > 8) playerName = playerName.Substring(0, 8);
+        var entries = new System.Collections.Generic.List<ScoreEntry>(scoreTable)
+        {
+            new ScoreEntry { name = playerName, score = CampaignScore, forkliftTier = ForkliftAppearanceTier }
+        };
+        entries.Sort((a, b) =>
+        {
+            var scoreComparison = b.score.CompareTo(a.score);
+            return scoreComparison != 0 ? scoreComparison : b.forkliftTier.CompareTo(a.forkliftTier);
+        });
+        if (entries.Count > 10) entries.RemoveRange(10, entries.Count - 10);
+        scoreTable = entries.ToArray();
+        PlayerPrefs.SetString(ScoreTableKey, JsonUtility.ToJson(new ScoreTable { entries = scoreTable }));
+        PlayerPrefs.Save();
+    }
+
+    private static void EnsureScoreTable()
+    {
+        if (scoreTable != null) return;
+        var saved = PlayerPrefs.GetString(ScoreTableKey, string.Empty);
+        var parsed = string.IsNullOrEmpty(saved) ? null : JsonUtility.FromJson<ScoreTable>(saved);
+        scoreTable = parsed?.entries ?? System.Array.Empty<ScoreEntry>();
     }
 
     // Runs once when a new Play session starts, including projects configured
@@ -99,5 +259,11 @@ public static class LevelProgression
         currentLevel = 1;
         fullLoadDeliveryCount = 0;
         forkliftAppearanceOverride = -1;
+        System.Array.Clear(bestRoundScores, 0, bestRoundScores.Length);
+        System.Array.Clear(bestRoundTiers, 0, bestRoundTiers.Length);
+        remainingLives = 3;
+        mainMenuVisible = true;
+        bestScoresVisible = false;
+        boxInEnabled = false;
     }
 }

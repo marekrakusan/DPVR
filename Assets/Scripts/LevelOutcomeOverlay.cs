@@ -16,6 +16,9 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
     public string nextLevelLabel = "NEXT LEVEL";
     public string failedLabel = "You failed!";
     public string restartLabel = "RESTART";
+    public string gameOverLabel = "Game Over";
+    public string saveScoreLabel = "SAVE SCORE";
+    [Min(0f)] public float gameOverEntryDelay = 2f;
 
     private enum OutcomeState
     {
@@ -23,11 +26,19 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
         Completed,
         NextLevel,
         Failed,
-        FinalRestart
+        FinalRestart,
+        GameOver,
+        GameOverNoScore,
+        ScoreEntry
     }
 
     private OutcomeState state;
     private float stateStartedAt;
+    private int roundScore;
+    private string playerName = string.Empty;
+    private bool scoreFieldFocused;
+
+    public static bool IsEnteringScore { get; private set; }
 
     private void Awake()
     {
@@ -36,9 +47,24 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
         requiredLoadedPackages = LevelProgression.RequiredLoadedPackages;
     }
 
-    public void ShowResult(bool completed)
+    public void ShowResult(bool completed, int score = 0)
     {
-        state = completed ? OutcomeState.Completed : OutcomeState.Failed;
+        roundScore = Mathf.Max(0, score);
+        LevelProgression.RecordRoundScore(roundScore);
+        if (completed)
+        {
+            LevelProgression.ClearFailedAttemptsForCurrentLevel();
+            // The action is available on the same frame as the completion
+            // text, rather than making the player wait for a second overlay
+            // state before proceeding.
+            state = LevelProgression.CanAdvance
+                ? OutcomeState.NextLevel
+                : OutcomeState.FinalRestart;
+        }
+        else
+        {
+            state = LevelProgression.RegisterFailedAttempt() ? OutcomeState.GameOver : OutcomeState.Failed;
+        }
         stateStartedAt = Time.time;
     }
 
@@ -51,13 +77,18 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
             return;
         }
 
-        if (state == OutcomeState.Completed &&
-            Time.time - stateStartedAt >= nextLevelPromptDelay)
+        if (state == OutcomeState.GameOver && Time.time - stateStartedAt >= gameOverEntryDelay)
         {
-            state = LevelProgression.CanAdvance
-                ? OutcomeState.NextLevel
-                : OutcomeState.FinalRestart;
+            state = LevelProgression.IsCampaignScoreInTopTen() ? OutcomeState.ScoreEntry : OutcomeState.GameOverNoScore;
             stateStartedAt = Time.time;
+            IsEnteringScore = state == OutcomeState.ScoreEntry;
+            scoreFieldFocused = false;
+        }
+
+        if (state == OutcomeState.ScoreEntry && Keyboard.current != null &&
+            (Keyboard.current.enterKey.wasPressedThisFrame || Keyboard.current.numpadEnterKey.wasPressedThisFrame))
+        {
+            SaveScoreAndShowBestScores();
         }
 
         if (state == OutcomeState.NextLevel && Keyboard.current != null &&
@@ -95,6 +126,20 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
         LevelProgression.RestartCampaign();
         SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
     }
+
+    private void SaveScoreAndShowBestScores()
+    {
+        IsEnteringScore = false;
+        if (LevelProgression.IsCampaignScoreInTopTen()) LevelProgression.SubmitCampaignScore(playerName);
+        LevelProgression.ReturnToMainMenu();
+        // After confirming a new record, return directly to the table so the
+        // player can immediately see the saved placement rather than being
+        // dropped onto the ordinary main-menu choices first.
+        LevelProgression.ShowBestScores(true);
+        SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
+    }
+
+    private void OnDisable() => IsEnteringScore = false;
 
     private void OnGUI()
     {
@@ -137,12 +182,17 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
                 GUI.Label(headlineRect, completedLabel, headlineStyle);
                 break;
             case OutcomeState.NextLevel:
+            {
                 GUI.Label(headlineRect, completedLabel, headlineStyle);
-                if (GUI.Button(actionRect, nextLevelLabel, buttonStyle))
+                var nextLabel = LevelProgression.CurrentLevel == 4
+                    ? "Final Level"
+                    : nextLevelLabel;
+                if (GUI.Button(actionRect, nextLabel, buttonStyle))
                 {
                     AdvanceToNextLevel();
                 }
                 break;
+            }
             case OutcomeState.Failed:
                 GUI.Label(headlineRect, failedLabel, headlineStyle);
                 if (GUI.Button(actionRect, restartLabel, buttonStyle))
@@ -157,6 +207,34 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
                     RestartCampaign();
                 }
                 break;
+            case OutcomeState.GameOver:
+                GUI.Label(headlineRect, gameOverLabel, headlineStyle);
+                break;
+            case OutcomeState.ScoreEntry:
+            {
+                GUI.Label(headlineRect, gameOverLabel, headlineStyle);
+                var prompt = new GUIStyle(restartStyle) { fontSize = Mathf.Max(24, restartStyle.fontSize + 2), fontStyle = FontStyle.Bold };
+                var nameStyle = new GUIStyle(GUI.skin.textField) { alignment = TextAnchor.MiddleCenter, fontSize = Mathf.Max(26, restartStyle.fontSize + 5), fontStyle = FontStyle.Bold, padding = new RectOffset(10, 10, 8, 8) };
+                GUI.Label(new Rect(centreX - width * 0.5f, headlineRect.y + 70f, width, 40f), $"Score: {LevelProgression.CampaignScore}   Name (max. 8)", prompt);
+                GUI.SetNextControlName("ScoreName");
+                playerName = GUI.TextField(new Rect(centreX - 155f, headlineRect.y + 116f, 310f, 54f), playerName, 8, nameStyle);
+                if (!scoreFieldFocused)
+                {
+                    GUI.FocusControl("ScoreName");
+                    scoreFieldFocused = true;
+                }
+                if (GUI.Button(new Rect(centreX - 135f, headlineRect.y + 184f, 270f, 50f), saveScoreLabel, buttonStyle)) SaveScoreAndShowBestScores();
+                break;
+            }
+            case OutcomeState.GameOverNoScore:
+                GUI.Label(headlineRect, gameOverLabel, headlineStyle);
+                if (GUI.Button(actionRect, "MAIN MENU", buttonStyle))
+                {
+                    LevelProgression.ReturnToMainMenu();
+                    SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
+                }
+                break;
         }
     }
+
 }

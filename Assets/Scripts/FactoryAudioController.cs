@@ -7,6 +7,13 @@ public enum TruckMotion
     Reverse
 }
 
+public enum GateMotion
+{
+    Stopped,
+    Opening,
+    Closing
+}
+
 /// <summary>
 /// Provides a quiet, licence-free procedural work ambience and the short
 /// feedback sounds used by the parcel and truck-loading interactions.
@@ -17,15 +24,13 @@ public sealed class FactoryAudioController : MonoBehaviour
 {
     private const int SampleRate = 22050;
     private const float AmbientDuration = 14f;
-    // The scene already serializes the public engine volume. Keep a small
+    // The scene already serializes the public engine volume. Keep a stronger
     // runtime gain here so older saved scenes receive the fuller, louder
     // diesel mix too, without overwriting the user's Inspector setting.
-    private const float ForwardEngineGain = 1.5f;
-    private const float ReverseEngineGain = 1.12f;
-    // Keep the engine a touch lower than before: this is a loaded work truck,
-    // not a small petrol car.
+    private const float ForwardEngineGain = 1.9f;
+    // Preserve a low, loaded-diesel character even at the higher gain; it
+    // should read as a work truck rather than a small petrol car.
     private const float ForwardEnginePitch = 0.95f;
-    private const float ReverseEnginePitch = 0.80f;
 
     public bool playAmbientMusic = true;
     [Range(0f, 1f)] public float ambientVolume = 0.045f;
@@ -34,19 +39,23 @@ public sealed class FactoryAudioController : MonoBehaviour
     [Range(0f, 1f)] public float truckLoadVolume = 0.24f;
     [Range(0f, 1f)] public float truckEngineVolume = 0.48f;
     [Range(0f, 1f)] public float truckReverseBeepVolume = 0.22f;
+    [Range(0f, 1f)] public float gateMotorVolume = 0.20f;
 
     private static FactoryAudioController instance;
     private AudioSource ambientSource;
     private AudioSource effectsSource;
     private AudioSource truckEngineSource;
     private AudioSource truckReverseBeepSource;
+    private AudioSource gateMotorSource;
     private AudioClip ambienceClip;
     private AudioClip packageCatchClip;
     private AudioClip packageDropClip;
     private AudioClip truckLoadClip;
     private AudioClip truckEngineClip;
     private AudioClip truckReverseBeepClip;
+    private AudioClip gateMotorClip;
     private TruckMotion truckMotion = TruckMotion.Stopped;
+    private GateMotion gateMotion = GateMotion.Stopped;
     // The truck remains a 2D sound source for legibility, but its engine
     // still fades according to its authored road departure, independent of
     // how far the player has zoomed the camera.
@@ -96,6 +105,15 @@ public sealed class FactoryAudioController : MonoBehaviour
         SetTruckMotion(TruckMotion.Stopped);
     }
 
+    public static void SetGateMotion(GateMotion motion)
+    {
+        var controller = FindController();
+        if (controller != null)
+        {
+            controller.SetGateMotionInternal(motion);
+        }
+    }
+
     /// <summary>
     /// Applies the truck's progress along the outbound road. Zero is the gate
     /// and one is the road end, where the engine is fully silent.
@@ -140,12 +158,14 @@ public sealed class FactoryAudioController : MonoBehaviour
         effectsSource = CreateSource(false);
         truckEngineSource = CreateSource(true);
         truckReverseBeepSource = CreateSource(true);
+        gateMotorSource = CreateSource(true);
         ambienceClip = CreateWorkAmbience();
         packageCatchClip = CreatePackageCatchClip();
         packageDropClip = CreatePackageDropClip();
         truckLoadClip = CreateTruckLoadClip();
         truckEngineClip = CreateTruckEngineClip();
         truckReverseBeepClip = CreateTruckReverseBeepClip();
+        gateMotorClip = CreateGateMotorClip();
     }
 
     private void Start()
@@ -169,8 +189,10 @@ public sealed class FactoryAudioController : MonoBehaviour
 
         if (truckEngineSource != null)
         {
-            truckEngineSource.volume = GetTruckEngineVolume(truckMotion);
-            truckEngineSource.pitch = GetTruckEnginePitch(truckMotion);
+            truckEngineSource.volume = truckMotion == TruckMotion.Forward
+                ? GetForwardTruckEngineVolume()
+                : 0f;
+            truckEngineSource.pitch = ForwardEnginePitch;
         }
 
         if (truckReverseBeepSource != null)
@@ -193,6 +215,7 @@ public sealed class FactoryAudioController : MonoBehaviour
         DestroyRuntimeClip(truckLoadClip);
         DestroyRuntimeClip(truckEngineClip);
         DestroyRuntimeClip(truckReverseBeepClip);
+        DestroyRuntimeClip(gateMotorClip);
     }
 
     private AudioSource CreateSource(bool looping)
@@ -229,27 +252,40 @@ public sealed class FactoryAudioController : MonoBehaviour
             PlayLoop(
                 truckEngineSource,
                 truckEngineClip,
-                GetTruckEngineVolume(TruckMotion.Forward),
+                GetForwardTruckEngineVolume(),
                 ForwardEnginePitch);
             return;
         }
 
         if (motion == TruckMotion.Reverse)
         {
-            // A reversing lorry still idles under its warning beeper. Keeping
-            // this quieter low diesel layer makes the manoeuvre sound like a
-            // vehicle rather than a floating warning tone.
-            PlayLoop(
-                truckEngineSource,
-                truckEngineClip,
-                GetTruckEngineVolume(TruckMotion.Reverse),
-                ReverseEnginePitch);
+            // Reverse uses only the required safety warning so its beeping
+            // remains clean and clearly recognisable.
+            StopSource(truckEngineSource);
             PlayLoop(truckReverseBeepSource, truckReverseBeepClip, truckReverseBeepVolume);
             return;
         }
 
         StopSource(truckEngineSource);
         StopSource(truckReverseBeepSource);
+    }
+
+    private void SetGateMotionInternal(GateMotion motion)
+    {
+        if (gateMotion == motion)
+        {
+            return;
+        }
+
+        gateMotion = motion;
+        if (motion == GateMotion.Stopped)
+        {
+            StopSource(gateMotorSource);
+            return;
+        }
+
+        PlayLoop(gateMotorSource, gateMotorClip, gateMotorVolume,
+            motion == GateMotion.Closing ? 0.88f : 1.04f);
     }
 
     private void SetTruckDepartureProgressInternal(float progress)
@@ -260,19 +296,15 @@ public sealed class FactoryAudioController : MonoBehaviour
 
         if (truckEngineSource != null && truckEngineSource.isPlaying)
         {
-            truckEngineSource.volume = GetTruckEngineVolume(truckMotion);
+            truckEngineSource.volume = truckMotion == TruckMotion.Forward
+                ? GetForwardTruckEngineVolume()
+                : 0f;
         }
     }
 
-    private float GetTruckEngineVolume(TruckMotion motion)
+    private float GetForwardTruckEngineVolume()
     {
-        var gain = motion == TruckMotion.Reverse ? ReverseEngineGain : ForwardEngineGain;
-        return Mathf.Clamp01(truckEngineVolume * gain * truckDepartureVolumeMultiplier);
-    }
-
-    private static float GetTruckEnginePitch(TruckMotion motion)
-    {
-        return motion == TruckMotion.Reverse ? ReverseEnginePitch : ForwardEnginePitch;
+        return Mathf.Clamp01(truckEngineVolume * ForwardEngineGain * truckDepartureVolumeMultiplier);
     }
 
     private static void PlayLoop(AudioSource source, AudioClip clip, float volume, float pitch = 1f)
@@ -389,7 +421,9 @@ public sealed class FactoryAudioController : MonoBehaviour
 
     private static AudioClip CreateTruckEngineClip()
     {
-        const float duration = 3.2f;
+        // All frequencies below complete a whole number of cycles in 2.5 s.
+        // The generated clip can therefore loop without an audible crack.
+        const float duration = 2.5f;
         var sampleCount = Mathf.CeilToInt(duration * SampleRate);
         var samples = new float[sampleCount];
         for (var index = 0; index < sampleCount; index++)
@@ -398,19 +432,22 @@ public sealed class FactoryAudioController : MonoBehaviour
             // The engine needs a slightly uneven, low-frequency exhaust
             // character: a smooth sine reads as an electric motor, while
             // short cylinder bursts make a small work truck sound diesel.
-            const float firingFrequency = 24.5f;
+            const float firingFrequency = 24f;
             var firingPhase = Mathf.Repeat(time * firingFrequency, 1f);
-            var cylinderBurst = Mathf.Exp(-firingPhase * 15f);
-            var rumble = Mathf.Sin(time * Mathf.PI * 2f * 31.5f) * 0.35f +
-                         Mathf.Sin(time * Mathf.PI * 2f * 63f) * 0.20f +
-                         Mathf.Sin(time * Mathf.PI * 2f * 94.5f) * 0.085f;
-            var exhaustChug = Mathf.Sin(time * Mathf.PI * 2f * 54f) * cylinderBurst * 0.34f +
-                             Mathf.Sin(time * Mathf.PI * 2f * 108f) * cylinderBurst * 0.11f;
-            var slowMisfire = Mathf.Sin(time * Mathf.PI * 2f * 1.8f) * 0.04f;
-            var roughness = (Mathf.PerlinNoise(time * 9.7f, 0.41f) * 2f - 1f) *
-                            (0.015f + cylinderBurst * 0.045f);
+            // Unlike an exponential reset, this envelope is continuous where
+            // the loop joins. It retains individual exhaust pulses without
+            // producing a click or crackle at the wrap point.
+            var cylinderBurst = Mathf.Pow(
+                0.5f + 0.5f * Mathf.Cos((firingPhase - 0.16f) * Mathf.PI * 2f),
+                5.5f);
+            var rumble = Mathf.Sin(time * Mathf.PI * 2f * 30f) * 0.35f +
+                         Mathf.Sin(time * Mathf.PI * 2f * 60f) * 0.20f +
+                         Mathf.Sin(time * Mathf.PI * 2f * 90f) * 0.085f;
+            var exhaustChug = Mathf.Sin(time * Mathf.PI * 2f * 48f) * cylinderBurst * 0.34f +
+                             Mathf.Sin(time * Mathf.PI * 2f * 96f) * cylinderBurst * 0.11f;
+            var slowPulse = Mathf.Sin(time * Mathf.PI * 2f * 2f) * 0.035f;
             samples[index] = Mathf.Clamp(
-                (rumble + exhaustChug + slowMisfire + roughness) * 0.68f,
+                (rumble + exhaustChug + slowPulse) * 0.68f,
                 -0.78f,
                 0.78f);
         }
@@ -440,6 +477,33 @@ public sealed class FactoryAudioController : MonoBehaviour
         }
 
         var clip = AudioClip.Create("Truck_Reverse_Beep", sampleCount, 1, SampleRate, false);
+        clip.SetData(samples, 0);
+        clip.hideFlags = HideFlags.DontSave;
+        return clip;
+    }
+
+    private static AudioClip CreateGateMotorClip()
+    {
+        // A fully periodic motor avoids a faint snap if the gate stays in
+        // motion for longer than one loop.
+        const float duration = 2f;
+        var sampleCount = Mathf.CeilToInt(duration * SampleRate);
+        var samples = new float[sampleCount];
+        for (var index = 0; index < sampleCount; index++)
+        {
+            var time = index / (float)SampleRate;
+            var meshPhase = Mathf.Repeat(time * 12f, 1f);
+            var tooth = Mathf.Pow(
+                0.5f + 0.5f * Mathf.Cos((meshPhase - 0.12f) * Mathf.PI * 2f),
+                4f);
+            var motor = Mathf.Sin(time * Mathf.PI * 2f * 96f) * 0.15f +
+                        Mathf.Sin(time * Mathf.PI * 2f * 192f) * 0.06f;
+            var rattle = Mathf.Sin(time * Mathf.PI * 2f * 324f) * 0.018f +
+                         Mathf.Sin(time * Mathf.PI * 2f * 516f) * 0.010f;
+            samples[index] = Mathf.Clamp((motor + tooth * 0.13f + rattle) * 0.66f, -0.42f, 0.42f);
+        }
+
+        var clip = AudioClip.Create("Rolling_Gate_Motor", sampleCount, 1, SampleRate, false);
         clip.SetData(samples, 0);
         clip.hideFlags = HideFlags.DontSave;
         return clip;

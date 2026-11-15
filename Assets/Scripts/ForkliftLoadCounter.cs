@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.Rendering;
+using System.Collections.Generic;
 
 /// <summary>
 /// Keeps the world-space counter above the main gate in sync with the number
@@ -8,6 +9,22 @@ using UnityEngine.Rendering;
 [DisallowMultipleComponent]
 public sealed class ForkliftLoadCounter : MonoBehaviour
 {
+    // Every facade panel extends 25 cm past the visible indicator content.
+    // These values are kept together so the spacing and padding remain
+    // consistent when the maximum number of lives changes in a later level.
+    private const float IndicatorPadding = 0.25f;
+    private const float SideIndicatorScale = 1.5f;
+    private const float LifeIconSpacingX = 0.87f;
+    private const float LifeIconSpacingY = 0.57f;
+    private const float LifeIconVisualWidth = 0.72f;
+    private const float LifeIconVisualHeight = 0.60f;
+    private const float LifeIconVisualCenterX = 0.12f;
+    private const float LifeIconVisualCenterY = 0.09f;
+    private const float FirstLifeIconX = -5.82f;
+    private const float ScoreIndicatorX = 4.2f;
+    private const float ScoreCharacterSize = 0.15f;
+    private const float CounterTopFallback = 1.10f;
+
     public TextMesh counterText;
 
     [Header("Zoom visibility")]
@@ -20,6 +37,11 @@ public sealed class ForkliftLoadCounter : MonoBehaviour
     [Tooltip("The counter is moved no farther than this distance from the camera, keeping its red digits legible.")]
     [Min(1f)] public float pinnedMaximumDistance = 20f;
 
+    [Header("Facade indicators")]
+    [Tooltip("Small forklift symbols left of the board show the remaining campaign lives.")]
+    public bool showFacadeIndicators = true;
+    [Min(1)] public int lifeIconsPerRow = 5;
+
     private ForkliftLoadArea loadArea;
     private DeliveryTruckController deliveryTruck;
     private int lastCount = -1;
@@ -30,10 +52,19 @@ public sealed class ForkliftLoadCounter : MonoBehaviour
     private Renderer[] counterFrameRenderers;
     private ShadowCastingMode[] counterFrameRestShadowModes;
     private bool counterFramePinned;
+    private Transform indicatorRoot;
+    private TextMesh totalScoreText;
+    private GameObject livesBackdrop;
+    private GameObject scoreBackdrop;
+    private readonly List<GameObject> lifeIcons = new();
+    private int lastLifeCount = -1;
+    private int lastCampaignScore = -1;
+    private float mainCounterTopLocalY = float.NaN;
 
     private void OnEnable()
     {
         CacheCounterFrameRestPose();
+        EnsureFacadeIndicators();
         Refresh();
     }
 
@@ -77,12 +108,207 @@ public sealed class ForkliftLoadCounter : MonoBehaviour
             : loadArea != null ? loadArea.LoadedPackageCount : 0;
         if (count == lastCount)
         {
+            RefreshFacadeIndicators();
             return;
         }
 
         lastCount = count;
         // Two red digits mimic a simple hockey-style scoreboard.
         counterText.text = count.ToString("00");
+        RefreshFacadeIndicators();
+    }
+
+    private void EnsureFacadeIndicators()
+    {
+        if (!showFacadeIndicators || indicatorRoot != null || counterFrame == null)
+        {
+            return;
+        }
+
+        indicatorRoot = new GameObject("Counter_Facade_Indicators") { hideFlags = HideFlags.DontSave }.transform;
+        indicatorRoot.SetParent(counterFrame, false);
+
+        var counterTop = GetMainCounterTopLocalY();
+        // Keep the black panels just behind the digits/icons but in front of
+        // the facade, avoiding both wall occlusion and z-fighting.
+        livesBackdrop = CreateBackdrop("Lives_Backdrop", indicatorRoot, new Vector3(FirstLifeIconX, counterTop, -0.14f), new Vector3(1f, 1f, 0.018f));
+        // The score frame has the same top edge as the main count board.
+        // Its text is 1.5× larger and the frame is fitted with the same
+        // 25 cm clearance as the life symbols.
+        scoreBackdrop = CreateBackdrop("Score_Backdrop", indicatorRoot, new Vector3(ScoreIndicatorX, counterTop, -0.14f), new Vector3(1f, 1f, 0.018f));
+
+        totalScoreText = CreateIndicatorText("Total_Score", indicatorRoot, new Vector3(ScoreIndicatorX, counterTop - 0.5f, -0.16f), ScoreCharacterSize, new Color(0.86f, 0.10f, 0.04f));
+        totalScoreText.anchor = TextAnchor.MiddleCenter;
+        totalScoreText.alignment = TextAlignment.Center;
+    }
+
+    private void RefreshFacadeIndicators()
+    {
+        if (!showFacadeIndicators)
+        {
+            return;
+        }
+
+        EnsureFacadeIndicators();
+        var score = LevelProgression.CampaignScore;
+        if (totalScoreText != null && score != lastCampaignScore)
+        {
+            lastCampaignScore = score;
+            totalScoreText.text = score.ToString("00");
+            LayoutScoreBackdrop();
+        }
+
+        var lives = LevelProgression.RemainingLives;
+        if (lives == lastLifeCount)
+        {
+            return;
+        }
+
+        lastLifeCount = lives;
+        foreach (var icon in lifeIcons)
+        {
+            if (icon != null) Destroy(icon);
+        }
+        lifeIcons.Clear();
+
+        var firstLifeIconPosition = new Vector3(
+            FirstLifeIconX,
+            GetMainCounterTopLocalY() - IndicatorPadding - LifeIconVisualCenterY - LifeIconVisualHeight * 0.5f,
+            -0.18f);
+        for (var index = 0; index < lives; index++)
+        {
+            var column = index % Mathf.Max(1, lifeIconsPerRow);
+            var row = index / Mathf.Max(1, lifeIconsPerRow);
+            var iconPosition = firstLifeIconPosition + new Vector3(
+                column * LifeIconSpacingX,
+                -row * LifeIconSpacingY,
+                0f);
+            var icon = CreateForkliftLifeIcon(indicatorRoot, iconPosition);
+            lifeIcons.Add(icon);
+        }
+
+        if (livesBackdrop != null)
+        {
+            var rowCount = Mathf.Max(1, Mathf.CeilToInt(lives / (float)Mathf.Max(1, lifeIconsPerRow)));
+            var columnCount = Mathf.Max(1, Mathf.Min(lives, lifeIconsPerRow));
+
+            // Find the actual footprint of the outer forklift symbols, then
+            // add exactly a quarter metre of black around all four edges.
+            var left = firstLifeIconPosition.x + LifeIconVisualCenterX - LifeIconVisualWidth * 0.5f;
+            var right = firstLifeIconPosition.x + (columnCount - 1) * LifeIconSpacingX +
+                        LifeIconVisualCenterX + LifeIconVisualWidth * 0.5f;
+            var bottom = firstLifeIconPosition.y - (rowCount - 1) * LifeIconSpacingY +
+                         LifeIconVisualCenterY - LifeIconVisualHeight * 0.5f;
+            var panelTop = GetMainCounterTopLocalY();
+
+            livesBackdrop.transform.localScale = new Vector3(
+                right - left + IndicatorPadding * 2f,
+                panelTop - bottom + IndicatorPadding,
+                0.018f);
+            livesBackdrop.transform.localPosition = new Vector3(
+                (left + right) * 0.5f,
+                (panelTop + bottom - IndicatorPadding) * 0.5f,
+                -0.14f);
+        }
+    }
+
+    private static TextMesh CreateIndicatorText(string name, Transform parent, Vector3 localPosition, float characterSize, Color color)
+    {
+        var textObject = new GameObject(name) { hideFlags = HideFlags.DontSave };
+        textObject.transform.SetParent(parent, false);
+        textObject.transform.localPosition = localPosition;
+        var text = textObject.AddComponent<TextMesh>();
+        text.fontSize = 84;
+        text.characterSize = characterSize;
+        text.fontStyle = FontStyle.Bold;
+        text.color = color;
+        var renderer = text.GetComponent<Renderer>();
+        renderer.shadowCastingMode = ShadowCastingMode.Off;
+        renderer.receiveShadows = false;
+        return text;
+    }
+
+    private static GameObject CreateForkliftLifeIcon(Transform parent, Vector3 localPosition)
+    {
+        var icon = new GameObject("Life_Forklift") { hideFlags = HideFlags.DontSave };
+        icon.transform.SetParent(parent, false);
+        icon.transform.localPosition = localPosition;
+        icon.transform.localScale = Vector3.one * SideIndicatorScale;
+        CreateIconPart(icon.transform, "Body", new Vector3(-0.02f, 0f, 0f), new Vector3(0.27f, 0.12f, 0.025f), new Color(0.96f, 0.37f, 0.06f));
+        CreateIconPart(icon.transform, "Cab", new Vector3(-0.09f, 0.10f, 0f), new Vector3(0.13f, 0.12f, 0.025f), new Color(0.16f, 0.18f, 0.20f));
+        CreateIconPart(icon.transform, "Mast", new Vector3(0.15f, 0.10f, 0f), new Vector3(0.032f, 0.31f, 0.025f), new Color(0.72f, 0.75f, 0.78f));
+        CreateIconPart(icon.transform, "Fork", new Vector3(0.24f, -0.035f, 0f), new Vector3(0.16f, 0.025f, 0.025f), new Color(0.72f, 0.75f, 0.78f));
+        CreateIconPart(icon.transform, "WheelA", new Vector3(-0.11f, -0.090f, 0f), new Vector3(0.085f, 0.085f, 0.03f), Color.black, PrimitiveType.Sphere);
+        CreateIconPart(icon.transform, "WheelB", new Vector3(0.09f, -0.090f, 0f), new Vector3(0.085f, 0.085f, 0.03f), Color.black, PrimitiveType.Sphere);
+        return icon;
+    }
+
+    private static GameObject CreateBackdrop(string name, Transform parent, Vector3 localPosition, Vector3 localScale)
+    {
+        var backdrop = CreateIconPart(parent, name, localPosition, localScale, Color.black);
+        return backdrop;
+    }
+
+    private static GameObject CreateIconPart(Transform parent, string name, Vector3 localPosition, Vector3 localScale, Color color, PrimitiveType primitive = PrimitiveType.Cube)
+    {
+        var part = GameObject.CreatePrimitive(primitive);
+        part.name = name;
+        part.hideFlags = HideFlags.DontSave;
+        part.transform.SetParent(parent, false);
+        part.transform.localPosition = localPosition;
+        part.transform.localScale = localScale;
+        var collider = part.GetComponent<Collider>();
+        if (collider != null) Destroy(collider);
+        var renderer = part.GetComponent<Renderer>();
+        renderer.shadowCastingMode = ShadowCastingMode.Off;
+        renderer.receiveShadows = false;
+        var material = new Material(Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Unlit/Color") ?? Shader.Find("Standard")) { hideFlags = HideFlags.DontSave };
+        if (material.HasProperty("_BaseColor")) material.SetColor("_BaseColor", color);
+        else if (material.HasProperty("_Color")) material.color = color;
+        renderer.sharedMaterial = material;
+        return part;
+    }
+
+    private void LayoutScoreBackdrop()
+    {
+        if (scoreBackdrop == null || totalScoreText == null || counterFrame == null)
+        {
+            return;
+        }
+
+        var renderer = totalScoreText.GetComponent<Renderer>();
+        if (renderer == null)
+        {
+            return;
+        }
+
+        if (!TryGetCounterLocalBounds(renderer.bounds, out var digitBounds))
+        {
+            return;
+        }
+
+        // Move only the number. The panel's top is then held precisely at
+        // the top of the main counter, with a quarter metre above the glyph.
+        var panelTop = GetMainCounterTopLocalY();
+        totalScoreText.transform.localPosition += Vector3.up *
+                                                   (panelTop - IndicatorPadding - digitBounds.max.y);
+
+        if (!TryGetCounterLocalBounds(renderer.bounds, out digitBounds))
+        {
+            return;
+        }
+
+        var left = digitBounds.min.x - IndicatorPadding;
+        var right = digitBounds.max.x + IndicatorPadding;
+        var bottom = digitBounds.min.y - IndicatorPadding;
+        scoreBackdrop.transform.localScale = new Vector3(
+            right - left,
+            panelTop - bottom,
+            0.018f);
+        scoreBackdrop.transform.localPosition = new Vector3(
+            (left + right) * 0.5f,
+            (panelTop + bottom) * 0.5f,
+            -0.14f);
     }
 
     private void CacheCounterFrameRestPose()
@@ -94,6 +320,72 @@ public sealed class ForkliftLoadCounter : MonoBehaviour
         counterFrameRestPosition = counterFrame.position;
         counterFrameRestRotation = counterFrame.rotation;
         hasCounterFrameRestPose = true;
+    }
+
+    private float GetMainCounterTopLocalY()
+    {
+        if (!float.IsNaN(mainCounterTopLocalY))
+        {
+            return mainCounterTopLocalY;
+        }
+
+        if (counterFrame == null)
+        {
+            mainCounterTopLocalY = CounterTopFallback;
+            return mainCounterTopLocalY;
+        }
+
+        var top = float.NegativeInfinity;
+        foreach (var renderer in counterFrame.GetComponentsInChildren<Renderer>(true))
+        {
+            if (indicatorRoot != null && renderer.transform.IsChildOf(indicatorRoot))
+            {
+                continue;
+            }
+
+            if (TryGetCounterLocalBounds(renderer.bounds, out var bounds))
+            {
+                top = Mathf.Max(top, bounds.max.y);
+            }
+        }
+
+        mainCounterTopLocalY = float.IsNegativeInfinity(top) ? CounterTopFallback : top;
+        return mainCounterTopLocalY;
+    }
+
+    private bool TryGetCounterLocalBounds(Bounds worldBounds, out Bounds localBounds)
+    {
+        localBounds = default;
+        if (counterFrame == null)
+        {
+            return false;
+        }
+
+        var hasPoint = false;
+        for (var x = -1; x <= 1; x += 2)
+        {
+            for (var y = -1; y <= 1; y += 2)
+            {
+                for (var z = -1; z <= 1; z += 2)
+                {
+                    var worldCorner = worldBounds.center + Vector3.Scale(
+                        worldBounds.extents,
+                        new Vector3(x, y, z));
+                    var localCorner = counterFrame.InverseTransformPoint(worldCorner);
+                    if (!hasPoint)
+                    {
+                        localBounds = new Bounds(localCorner, Vector3.zero);
+                        hasPoint = true;
+                    }
+                    else
+                    {
+                        localBounds.Encapsulate(localCorner);
+                    }
+                }
+            }
+        }
+
+        return hasPoint;
     }
 
     private void KeepCounterInView()

@@ -5,9 +5,10 @@ using UnityEngine.SceneManagement;
 
 /// <summary>
 /// Lets a tester jump directly to a round by typing skip2, skip3, skip4 or
-/// skip5, or choose a forklift finish with col2 through col5, while the game
-/// view has keyboard focus. No visible input field is created, so ordinary
-/// play remains unchanged.
+/// skip5, choose a forklift finish with col2 through col5, or enable
+/// automatic package catches with boxin while the game view has keyboard
+/// focus. No visible input field is created, so ordinary play remains
+/// unchanged.
 /// </summary>
 [DisallowMultipleComponent]
 public sealed class LevelSkipInput : MonoBehaviour
@@ -61,6 +62,14 @@ public sealed class LevelSkipInput : MonoBehaviour
 
     private void OnTextInput(char character)
     {
+        // A typed leaderboard name and menu navigation must never be treated
+        // as a hidden development shortcut.
+        if (LevelProgression.IsMainMenuVisible || LevelOutcomeOverlay.IsEnteringScore)
+        {
+            typedCharacters = string.Empty;
+            return;
+        }
+
         if (char.IsControl(character))
         {
             return;
@@ -97,6 +106,10 @@ public sealed class LevelSkipInput : MonoBehaviour
                  typedCharacters.EndsWith("skip 5", StringComparison.Ordinal))
         {
             SkipToLevel(5);
+        }
+        else if (typedCharacters.EndsWith("boxin", StringComparison.Ordinal))
+        {
+            EnableBoxIn();
         }
         else if (typedCharacters.EndsWith("col2", StringComparison.Ordinal))
         {
@@ -140,6 +153,12 @@ public sealed class LevelSkipInput : MonoBehaviour
             loadArea.RefreshRewardAppearance();
         }
 
+        typedCharacters = string.Empty;
+    }
+
+    private void EnableBoxIn()
+    {
+        LevelProgression.EnableBoxIn();
         typedCharacters = string.Empty;
     }
 }

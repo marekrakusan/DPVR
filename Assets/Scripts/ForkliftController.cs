@@ -18,6 +18,9 @@ public sealed class ForkliftController : MonoBehaviour
     // The penguin encounter grants a round-local bonus. It is deliberately
     // kept off LevelProgression, so every new/restarted level begins fairly.
     private float penguinSpeedMultiplier = 1f;
+    // Bomb hits are round-local. Each direct hit removes five percent of the
+    // remaining speed, while a floor keeps the forklift usable in Level 5.
+    private float bombSpeedMultiplier = 1f;
 
     private void Awake()
     {
@@ -51,7 +54,7 @@ public sealed class ForkliftController : MonoBehaviour
         var direction = new Vector3(input.x, 0f, input.y).normalized;
         TurnFrontToward(direction);
 
-        var movement = direction * (movementSpeed * penguinSpeedMultiplier * Time.deltaTime);
+        var movement = direction * (movementSpeed * penguinSpeedMultiplier * bombSpeedMultiplier * Time.deltaTime);
         if (collisionController != null && collisionController.enabled)
         {
             // CharacterController.Move performs a swept collision check, so
@@ -87,5 +90,25 @@ public sealed class ForkliftController : MonoBehaviour
     public void ApplyPenguinSpeedBonus(float multiplier)
     {
         penguinSpeedMultiplier = Mathf.Max(penguinSpeedMultiplier, Mathf.Max(1f, multiplier));
+    }
+
+    /// <summary>
+    /// Applies one direct bomb-hit penalty. It resets naturally with the next
+    /// level scene, so the penalty never leaks into later rounds.
+    /// </summary>
+    public void ApplyBombSpeedPenalty(float percentage)
+    {
+        var retainedFraction = 1f - Mathf.Clamp01(percentage);
+        bombSpeedMultiplier = Mathf.Max(0.60f, bombSpeedMultiplier * retainedFraction);
+    }
+
+    /// <summary>
+    /// A completed campaign and a true Game Over clear all temporary bomb
+    /// consequences. A normal retry still receives a fresh controller from
+    /// the scene reload, so this method is intentionally not called there.
+    /// </summary>
+    public void ClearBombSpeedPenalty()
+    {
+        bombSpeedMultiplier = 1f;
     }
 }

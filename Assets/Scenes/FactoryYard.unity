@@ -407924,16 +407924,16 @@ MonoBehaviour:
   aPillarAnchor: {fileID: 88581265}
   driverSeatAnchor: {fileID: 497200692}
   triggerDeliveredPackageCount: 15
-  targetLeadTime: 5
+  targetLeadTime: 3
   landingDelayAfterTriggerPackage: 2
   descentDuration: 8.5
   landedLifetime: 1
-  boardingDuration: 0.82
+  boardingDuration: 1.18
   escapeArrivalTolerance: 0.08
   lowerConveyorLandingPause: 5
   upperConveyorLandingPause: 5
   warningLabel: "Tu\u010D\u0148\xE1k landing!"
-  warningBlinkFrequency: 1.25
+  warningBlinkFrequency: 0.8
   parachuteStartHeight: 30
   forkliftHitDistance: 1.7
   minimumLandingDistanceFromForklift: 2.4

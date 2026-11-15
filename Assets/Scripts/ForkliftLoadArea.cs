@@ -47,6 +47,7 @@ public sealed class ForkliftLoadArea : MonoBehaviour
     public const int Capacity = Rows * Columns * Layers;
 
     public int LoadedPackageCount => loadAnchor == null ? 0 : loadAnchor.childCount;
+    public int CapturedPackageCount { get; private set; }
     public bool IsFull => LoadedPackageCount >= Capacity;
     public bool IsAtTruckLoadingHeight =>
         liftTarget > 0.001f && Mathf.Abs(currentLiftHeight - liftTarget) < 0.01f;
@@ -160,6 +161,27 @@ public sealed class ForkliftLoadArea : MonoBehaviour
             return false;
         }
 
+        return AttachPackageToForklift(package);
+    }
+
+    /// <summary>
+    /// Records a falling package as caught without requiring the physical
+    /// fork footprint. This is used only by the typed <c>boxin</c> test code:
+    /// packages still visibly travel and fall, but every one is loaded onto
+    /// the forklift once it reaches a discharge zone.
+    /// </summary>
+    public bool TryCatchForBoxIn(GameObject package)
+    {
+        if (package == null || loadAnchor == null || IsFull)
+        {
+            return false;
+        }
+
+        return AttachPackageToForklift(package);
+    }
+
+    private bool AttachPackageToForklift(GameObject package)
+    {
         var slot = LoadedPackageCount;
         package.transform.SetParent(loadAnchor, false);
         package.transform.localPosition = GetSlotPosition(slot);
@@ -171,6 +193,7 @@ public sealed class ForkliftLoadArea : MonoBehaviour
         // visual reward is deliberately delayed until those packages have
         // really been transferred into the truck.
         fullLoadRewardReady = IsFull;
+        CapturedPackageCount++;
 
         FactoryAudioController.PlayPackageCaught();
 
@@ -217,6 +240,16 @@ public sealed class ForkliftLoadArea : MonoBehaviour
         // instance-order dependent lookup and is sufficient for this query.
         var loadArea = UnityEngine.Object.FindAnyObjectByType<ForkliftLoadArea>();
         return loadArea != null && loadArea.TryCatch(package, dischargePoint);
+    }
+
+    /// <summary>
+    /// Allows the <c>boxin</c> test mode to count a package after it has
+    /// visibly reached the floor, even though its fork footprint was missed.
+    /// </summary>
+    public static bool TryCountBoxInPackage(GameObject package)
+    {
+        var loadArea = UnityEngine.Object.FindAnyObjectByType<ForkliftLoadArea>();
+        return loadArea != null && loadArea.TryCatchForBoxIn(package);
     }
 
     /// <summary>

@@ -74,6 +74,18 @@ public sealed class ConveyorPackageMover : MonoBehaviour
 
             if (dropProgress >= 1f)
             {
+                // The hidden boxin code counts even a parcel which reached
+                // the ground. It is deliberately evaluated here, after the
+                // full visible fall, rather than replacing ordinary physical
+                // catches during the descent.
+                if (LevelProgression.IsBoxInEnabled &&
+                    ForkliftLoadArea.TryCountBoxInPackage(gameObject))
+                {
+                    NotifyArrival();
+                    enabled = false;
+                    return;
+                }
+
                 // This path is reached only when the forklift did not catch
                 // the parcel above the marked landing zone.
                 FactoryAudioController.PlayPackageDropped();

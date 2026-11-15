@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.InputSystem;
 
 /// <summary>
 /// Displays the first-level objective at the centre of the game view.
@@ -12,16 +13,60 @@ public sealed class LevelIntroOverlay : MonoBehaviour
     public string objectiveLabel = "25/30\nto pass";
 
     private float startedAt;
+    private int menuSelection;
+    private bool confirmingQuit;
+    private int quitSelection;
 
     private void Awake()
     {
         startedAt = Time.time;
-        levelLabel = $"Level {LevelProgression.CurrentLevel}";
+        levelLabel = $"Level {LevelProgression.CurrentLevel}/5";
         objectiveLabel = $"{LevelProgression.RequiredLoadedPackages}/30\nto pass";
+    }
+
+    private void Start()
+    {
+        if (LevelProgression.IsMainMenuVisible) Time.timeScale = 0f;
+    }
+
+    private void Update()
+    {
+        if (!LevelProgression.IsMainMenuVisible) return;
+        var keyboard = Keyboard.current;
+        if (keyboard == null) return;
+
+        if (LevelProgression.IsBestScoresVisible)
+        {
+            if (keyboard.escapeKey.wasPressedThisFrame || keyboard.enterKey.wasPressedThisFrame || keyboard.spaceKey.wasPressedThisFrame)
+            {
+                LevelProgression.ShowBestScores(false);
+            }
+            return;
+        }
+
+        if (confirmingQuit)
+        {
+            if (keyboard.leftArrowKey.wasPressedThisFrame || keyboard.upArrowKey.wasPressedThisFrame || keyboard.aKey.wasPressedThisFrame || keyboard.wKey.wasPressedThisFrame)
+                quitSelection = 0;
+            if (keyboard.rightArrowKey.wasPressedThisFrame || keyboard.downArrowKey.wasPressedThisFrame || keyboard.dKey.wasPressedThisFrame || keyboard.sKey.wasPressedThisFrame)
+                quitSelection = 1;
+            if (keyboard.escapeKey.wasPressedThisFrame) confirmingQuit = false;
+            if (keyboard.enterKey.wasPressedThisFrame || keyboard.spaceKey.wasPressedThisFrame) ConfirmQuitChoice();
+            return;
+        }
+
+        if (keyboard.upArrowKey.wasPressedThisFrame || keyboard.wKey.wasPressedThisFrame) menuSelection = (menuSelection + 2) % 3;
+        if (keyboard.downArrowKey.wasPressedThisFrame || keyboard.sKey.wasPressedThisFrame) menuSelection = (menuSelection + 1) % 3;
+        if (keyboard.enterKey.wasPressedThisFrame || keyboard.spaceKey.wasPressedThisFrame) ActivateMainMenuSelection();
     }
 
     private void OnGUI()
     {
+        if (LevelProgression.IsMainMenuVisible)
+        {
+            DrawMainMenu();
+            return;
+        }
         // The pause menu is the only overlay that should be visible while
         // the game is stopped. Its timer is already frozen by Time.time.
         if (GamePauseOverlay.IsPaused)
@@ -58,5 +103,181 @@ public sealed class LevelIntroOverlay : MonoBehaviour
 
         GUI.Label(new Rect(panel.x, panel.y + 28f, panel.width, 70f), levelLabel, levelStyle);
         GUI.Label(new Rect(panel.x, panel.y + 106f, panel.width, 88f), objectiveLabel, objectiveStyle);
+    }
+
+    private void DrawMainMenu()
+    {
+        var width = Mathf.Min(440f, Screen.width * 0.65f);
+        var x = (Screen.width - width) * 0.5f;
+        var title = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold, fontSize = Mathf.RoundToInt(Mathf.Clamp(Screen.height * 0.07f, 38f, 64f)), normal = { textColor = Color.white } };
+        var button = new GUIStyle(GUI.skin.button)
+        {
+            fontStyle = FontStyle.Bold,
+            fontSize = Mathf.RoundToInt(Mathf.Clamp(Screen.height * 0.032f, 19f, 30f)),
+            normal = { textColor = Color.white },
+            hover = { textColor = Color.white },
+            active = { textColor = Color.white },
+        };
+        if (LevelProgression.IsBestScoresVisible)
+        {
+            DrawDarkPanel(new Rect(x - 26f, Screen.height * 0.135f, width + 52f, Screen.height * 0.665f));
+            GUI.Label(new Rect(x, Screen.height * 0.18f, width, 80f), "BEST SCORE", title);
+        }
+
+        if (LevelProgression.IsBestScoresVisible)
+        {
+            var entries = LevelProgression.GetBestScores();
+            var nameStyle = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleLeft, fontSize = 22, fontStyle = FontStyle.Bold, normal = { textColor = Color.white } };
+            var dotStyle = new GUIStyle(nameStyle) { alignment = TextAnchor.MiddleLeft, normal = { textColor = new Color(0.70f, 0.70f, 0.70f) } };
+            var scoreStyle = new GUIStyle(nameStyle) { alignment = TextAnchor.MiddleRight, normal = { textColor = Color.white } };
+            const float rankWidth = 38f;
+            const float nameWidth = 142f;
+            const float swatchWidth = 24f;
+            const float scoreWidth = 74f;
+            const string dots = "................................................";
+            for (var index = 0; index < entries.Length; index++)
+            {
+                var y = Screen.height * 0.32f + index * 29f;
+                if (index % 2 == 0)
+                {
+                    DrawDarkPanel(new Rect(x + 12f, y, width - 24f, 28f), new Color(0.02f, 0.03f, 0.05f, 0.46f), false);
+                }
+                GUI.Label(new Rect(x, y, rankWidth, 28f), $"{index + 1}.", nameStyle);
+                GUI.Label(new Rect(x + rankWidth, y, nameWidth, 28f), entries[index].name, nameStyle);
+                GUI.Label(new Rect(x + rankWidth + nameWidth, y, width - rankWidth - nameWidth - scoreWidth - swatchWidth - 10f, 28f), dots, dotStyle);
+                GUI.Label(new Rect(x + width - scoreWidth - swatchWidth - 8f, y, scoreWidth, 28f), entries[index].score.ToString(), scoreStyle);
+                DrawForkliftSwatch(new Rect(x + width - swatchWidth, y + 5f, 18f, 18f), entries[index].forkliftTier);
+            }
+            if (GUI.Button(new Rect(x, Screen.height * 0.72f, width, 48f), "MAIN MENU", button)) LevelProgression.ShowBestScores(false);
+            return;
+        }
+
+        if (confirmingQuit)
+        {
+            DrawDarkPanel(new Rect(x - 26f, Screen.height * 0.325f, width + 52f, Screen.height * 0.27f));
+            GUI.Label(new Rect(x, Screen.height * 0.38f, width, 50f), "Quit?", title);
+            if (DrawSelectableButton(new Rect(x, Screen.height * 0.49f, width * 0.46f, 50f), "Yes", quitSelection == 0, button)) ConfirmQuit(true);
+            if (DrawSelectableButton(new Rect(x + width * 0.54f, Screen.height * 0.49f, width * 0.46f, 50f), "No", quitSelection == 1, button)) ConfirmQuit(false);
+            return;
+        }
+
+        var firstButtonY = Screen.height * 0.38f;
+        var buttonHeight = 50f;
+        var lastButtonY = Screen.height * 0.54f;
+        // Use the same measured padding above and below the three menu
+        // buttons. Percentage-only panel dimensions looked balanced at one
+        // resolution but made the lower black margin drift at others.
+        var verticalPadding = firstButtonY - Screen.height * 0.325f;
+        DrawDarkPanel(new Rect(
+            x - 26f,
+            firstButtonY - verticalPadding,
+            width + 52f,
+            (lastButtonY + buttonHeight + verticalPadding) - (firstButtonY - verticalPadding)));
+        if (DrawSelectableButton(new Rect(x, firstButtonY, width, buttonHeight), "Play Game", menuSelection == 0, button))
+        {
+            BeginGame();
+        }
+        if (DrawSelectableButton(new Rect(x, Screen.height * 0.46f, width, buttonHeight), "Best Score", menuSelection == 1, button)) LevelProgression.ShowBestScores(true);
+        if (DrawSelectableButton(new Rect(x, lastButtonY, width, buttonHeight), "Quit", menuSelection == 2, button)) OpenQuitConfirmation();
+    }
+
+    private void ActivateMainMenuSelection()
+    {
+        if (menuSelection == 0) BeginGame();
+        else if (menuSelection == 1) LevelProgression.ShowBestScores(true);
+        else OpenQuitConfirmation();
+    }
+
+    private void BeginGame()
+    {
+        // BeginNewGame resets the campaign and removes every tracked bomb
+        // effect. Calling this at the actual Play Game action makes the
+        // clean-surface boundary explicit even when the Editor keeps the
+        // previous scene loaded between attempts.
+        BombHazardController.ClearCampaignEndConsequences();
+        LevelProgression.BeginNewGame();
+        Time.timeScale = 1f;
+    }
+
+    private void OpenQuitConfirmation()
+    {
+        confirmingQuit = true;
+        quitSelection = 1;
+    }
+
+    private void ConfirmQuitChoice()
+    {
+        ConfirmQuit(quitSelection == 0);
+    }
+
+    private void ConfirmQuit(bool quit)
+    {
+        if (quit) Application.Quit();
+        else confirmingQuit = false;
+    }
+
+    private static bool DrawSelectableButton(Rect rect, string label, bool selected, GUIStyle style)
+    {
+        var previous = GUI.color;
+        if (selected) GUI.color = new Color(1f, 0.76f, 0.22f, 1f);
+        var clicked = GUI.Button(rect, selected ? $">  {label}  <" : label, style);
+        GUI.color = previous;
+        return clicked;
+    }
+
+    private static void DrawDarkPanel(Rect rect, Color? color = null, bool drawBorder = true)
+    {
+        var previous = GUI.color;
+        GUI.color = color ?? new Color(0.018f, 0.028f, 0.050f, 0.93f);
+        GUI.DrawTexture(rect, Texture2D.whiteTexture);
+        if (drawBorder)
+        {
+            GUI.color = new Color(0.34f, 0.42f, 0.52f, 0.82f);
+            GUI.DrawTexture(new Rect(rect.x, rect.y, rect.width, 2f), Texture2D.whiteTexture);
+            GUI.DrawTexture(new Rect(rect.x, rect.yMax - 2f, rect.width, 2f), Texture2D.whiteTexture);
+            GUI.DrawTexture(new Rect(rect.x, rect.y, 2f, rect.height), Texture2D.whiteTexture);
+            GUI.DrawTexture(new Rect(rect.xMax - 2f, rect.y, 2f, rect.height), Texture2D.whiteTexture);
+        }
+        GUI.color = previous;
+    }
+
+    private static void DrawForkliftSwatch(Rect rect, int tier)
+    {
+        // A small side-on forklift: coloured body, dark cab and wheels,
+        // silver mast/forks. It communicates both the vehicle and its
+        // achieved colour more clearly than a plain colour square.
+        GUI.color = Color.black;
+        GUI.DrawTexture(new Rect(rect.x + 2f, rect.y + rect.height - 4f, 5f, 4f), Texture2D.whiteTexture);
+        GUI.DrawTexture(new Rect(rect.x + 11f, rect.y + rect.height - 4f, 5f, 4f), Texture2D.whiteTexture);
+
+        if (tier >= 4)
+        {
+            var rainbow = new[] { Color.red, new Color(1f, 0.55f, 0f), Color.yellow, Color.green, Color.cyan, new Color(0.38f, 0.20f, 0.95f) };
+            var stripeWidth = 12f / rainbow.Length;
+            for (var index = 0; index < rainbow.Length; index++)
+            {
+                GUI.color = rainbow[index];
+                GUI.DrawTexture(new Rect(rect.x + 1f + stripeWidth * index, rect.y + 8f, stripeWidth + 0.5f, 6f), Texture2D.whiteTexture);
+            }
+        }
+        else
+        {
+            var color = tier switch
+            {
+                1 => new Color(0.08f, 0.65f, 0.15f),
+                2 => new Color(0.68f, 0.72f, 0.76f),
+                3 => new Color(0.93f, 0.65f, 0.08f),
+                _ => new Color(0.95f, 0.32f, 0.05f)
+            };
+            GUI.color = color;
+            GUI.DrawTexture(new Rect(rect.x + 1f, rect.y + 8f, 12f, 6f), Texture2D.whiteTexture);
+        }
+
+        GUI.color = new Color(0.12f, 0.14f, 0.16f);
+        GUI.DrawTexture(new Rect(rect.x + 3f, rect.y + 3f, 6f, 6f), Texture2D.whiteTexture);
+        GUI.color = new Color(0.72f, 0.75f, 0.78f);
+        GUI.DrawTexture(new Rect(rect.x + 14f, rect.y + 2f, 2f, 13f), Texture2D.whiteTexture);
+        GUI.DrawTexture(new Rect(rect.x + 16f, rect.y + 12f, 3f, 1.5f), Texture2D.whiteTexture);
+        GUI.color = Color.white;
     }
 }

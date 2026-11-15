@@ -164,7 +164,7 @@ public sealed class DeliveryTruckController : MonoBehaviour
                     if (forkliftLoad == null || forkliftLoad.LoadedPackageCount < requiredPackages)
                     {
                         state = State.Finished;
-                        outcomeOverlay?.ShowResult(false);
+                        outcomeOverlay?.ShowResult(false, forkliftLoad != null ? forkliftLoad.CapturedPackageCount : 0);
                     }
                     else
                     {
@@ -209,6 +209,16 @@ public sealed class DeliveryTruckController : MonoBehaviour
                 break;
             case State.WaitingForForklift:
             {
+                // Level 5 adds a second, stationary truck outside the gate.
+                // Its loading zone owns the fork lift while the player is
+                // beside it, so this lure truck cannot lower the tines or
+                // accidentally accept the same load at the same time.
+                if (LevelProgression.CurrentLevel == 5 &&
+                    LevelFiveTruckScenario.TryHandleExternalTruckLoading(this))
+                {
+                    break;
+                }
+
                 var shouldRaiseForks = IsForkliftInsideLiftZone();
                 if (forkliftLoad != null)
                 {
@@ -220,6 +230,16 @@ public sealed class DeliveryTruckController : MonoBehaviour
                 // still requires the tighter one-metre loading distance.
                 if (CanLoadForklift() && forkliftLoad != null && forkliftLoad.IsAtTruckLoadingHeight)
                 {
+                    // The truck which drives into the yard in Level 5 is a
+                    // deliberate decoy. Loading it ends the level in the
+                    // dedicated wreck sequence instead of allowing this
+                    // controller to drive its normal departure route.
+                    if (LevelProgression.CurrentLevel == 5 &&
+                        LevelFiveTruckScenario.TryStartLureTruckFailure(this))
+                    {
+                        break;
+                    }
+
                     LoadedPackageCount = forkliftLoad.LoadedPackageCount;
                     LoadForkliftPackages();
                     forkliftLoad.SetTruckLoadingLift(false);
@@ -294,7 +314,7 @@ public sealed class DeliveryTruckController : MonoBehaviour
                     if (!levelOutcomeShown)
                     {
                         levelOutcomeShown = true;
-                        outcomeOverlay?.ShowResult(LoadedPackageCount >= outcomeOverlay.requiredLoadedPackages);
+                        outcomeOverlay?.ShowResult(LoadedPackageCount >= outcomeOverlay.requiredLoadedPackages, LoadedPackageCount);
                     }
                 }
 
@@ -317,6 +337,7 @@ public sealed class DeliveryTruckController : MonoBehaviour
     private void OnDisable()
     {
         FactoryAudioController.StopTruckMotion();
+        FactoryAudioController.SetGateMotion(GateMotion.Stopped);
     }
 
     private void UpdateTruckMotionSound()
@@ -333,7 +354,6 @@ public sealed class DeliveryTruckController : MonoBehaviour
             case State.Parking:
             case State.ExitingCourtyard:
             case State.Leaving:
-            case State.Opening:
                 FactoryAudioController.SetTruckMotion(TruckMotion.Forward);
                 break;
             case State.ReversingTurn:
@@ -558,11 +578,22 @@ public sealed class DeliveryTruckController : MonoBehaviour
 
     private bool SetGateOpen(bool opening)
     {
-        if (gate == null) return true;
+        if (gate == null)
+        {
+            FactoryAudioController.SetGateMotion(GateMotion.Stopped);
+            return true;
+        }
         var targetHeightScale = opening ? gateClosedScale.y * 0.04f : gateClosedScale.y;
         var scale = gate.localScale;
         scale.y = Mathf.MoveTowards(scale.y, targetHeightScale, gateSpeed * Time.deltaTime);
         gate.localScale = scale;
+        // Check the position after moving. The gate motor now stops on the
+        // exact frame the door reaches its limit, then starts again only when
+        // the door actually begins travelling in the other direction.
+        var stillMoving = Mathf.Abs(scale.y - targetHeightScale) >= 0.001f;
+        FactoryAudioController.SetGateMotion(stillMoving
+            ? (opening ? GateMotion.Opening : GateMotion.Closing)
+            : GateMotion.Stopped);
         var currentWorldHeight = gate.lossyScale.y;
         gate.position = new Vector3(gateClosedPosition.x, gateTopY - currentWorldHeight * 0.5f, gateClosedPosition.z);
         if (gateCollider != null) gateCollider.enabled = !opening;
@@ -722,7 +753,64 @@ public sealed class DeliveryTruckController : MonoBehaviour
         return null;
     }
 
-    private void LoadForkliftPackages()
+    /// <summary>
+    /// Transfers the fork load to this truck without beginning its departure.
+    /// It is used only by the Level-5 decoy before the runtime scenario drops
+    /// its two bombs. A failed decoy delivery deliberately does not award a
+    /// full-load forklift colour reward.
+    /// </summary>
+    public bool BeginLevelFiveLureLoad()
+    {
+        if (forkliftLoad == null || forkliftLoad.LoadedPackageCount <= 0 || cargoAnchor == null)
+        {
+            return false;
+        }
+
+        LoadedPackageCount = forkliftLoad.LoadedPackageCount;
+        LoadForkliftPackages(false);
+        forkliftLoad.SetTruckLoadingLift(false);
+        state = State.Finished;
+        return true;
+    }
+
+    /// <summary>
+    /// Records the package transfer to the stationary truck outside the gate
+    /// and finalises Level 5. The visible decoy remains parked inside the yard
+    /// and never begins its automatic exit route.
+    /// </summary>
+    public void CompleteLevelFiveExternalDelivery(int loadedPackageCount)
+    {
+        if (levelOutcomeShown)
+        {
+            return;
+        }
+
+        LoadedPackageCount = Mathf.Max(0, loadedPackageCount);
+        levelOutcomeShown = true;
+        state = State.Finished;
+        outcomeOverlay?.ShowResult(
+            LoadedPackageCount >= LevelProgression.RequiredLoadedPackages,
+            LoadedPackageCount);
+    }
+
+    /// <summary>
+    /// Shows the level failure only after the Level-5 lure crash is visible.
+    /// Keeping it separate from <see cref="BeginLevelFiveLureLoad"/> lets the
+    /// player see the two bombs strike the loaded truck first.
+    /// </summary>
+    public void CompleteLevelFiveLureFailure()
+    {
+        if (levelOutcomeShown)
+        {
+            return;
+        }
+
+        levelOutcomeShown = true;
+        state = State.Finished;
+        outcomeOverlay?.ShowResult(false, LoadedPackageCount);
+    }
+
+    private void LoadForkliftPackages(bool celebrateFullLoad = true)
     {
         if (forkliftLoad == null || forkliftLoad.loadAnchor == null || cargoAnchor == null) return;
         var count = forkliftLoad.loadAnchor.childCount;
@@ -741,7 +829,12 @@ public sealed class DeliveryTruckController : MonoBehaviour
 
         // The full-load reward is intentionally triggered only after the
         // boxes have physically left the forklift and reached the truck.
-        forkliftLoad.CelebrateFullLoadAfterTransfer();
+        // The Level-5 decoy transfer is intentionally excluded because it
+        // ends in a failed delivery rather than a completed round.
+        if (celebrateFullLoad)
+        {
+            forkliftLoad.CelebrateFullLoadAfterTransfer();
+        }
     }
 
     private void OnDrawGizmosSelected()

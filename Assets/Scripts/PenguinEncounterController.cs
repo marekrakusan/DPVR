@@ -19,6 +19,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
         Landed,
         Boarding,
         Escaping,
+        EscapeCrouching,
         EscapeJump,
         EscapeGlide,
         Finished
@@ -34,12 +35,12 @@ public sealed class PenguinEncounterController : MonoBehaviour
 
     [Header("Encounter timing")]
     [Min(1)] public int triggerDeliveredPackageCount = 15;
-    [Min(0f)] public float targetLeadTime = 5f;
+    [Min(0f)] public float targetLeadTime = 3f;
     [Tooltip("The penguin touches down this many seconds after package fifteen actually arrives.")]
     [Min(0f)] public float landingDelayAfterTriggerPackage = 2f;
     [Min(0.1f)] public float descentDuration = 8.5f;
     [Min(0.1f)] public float landedLifetime = 1f;
-    [Min(0.1f)] public float boardingDuration = 0.82f;
+    [Min(0.1f)] public float boardingDuration = 1.18f;
     [Min(0.01f)] public float escapeArrivalTolerance = 0.08f;
     [Tooltip("No parcel may fall for this long after the penguin lands.")]
     [Min(0f)] public float lowerConveyorLandingPause = 5f;
@@ -50,7 +51,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
     [Tooltip("Blinking facade text shown before the penguin starts descending.")]
     public string warningLabel = "Tučňák landing!";
     [Tooltip("Slow blink rate of the advance-warning text, in complete flashes per second.")]
-    [Min(0.1f)] public float warningBlinkFrequency = 1.25f;
+    [Min(0.1f)] public float warningBlinkFrequency = 0.8f;
 
     [Header("Movement")]
     [Min(0.1f)] public float parachuteStartHeight = 30f;
@@ -63,6 +64,9 @@ public sealed class PenguinEncounterController : MonoBehaviour
     [Min(0.01f)] public float parachuteSwayFrequency = 1.1f;
     [Min(0.01f)] public float escapeSwayAngleDegrees = 8f;
     [Min(0.01f)] public float escapeSwayFrequency = 8f;
+    [Tooltip("A brief, visible crouch before an uncaught penguin jumps toward the parachute escape.")]
+    [Min(0.05f)] public float escapeCrouchDuration = 0.36f;
+    [Range(0.40f, 0.95f)] public float escapeCrouchScaleY = 0.64f;
     [Min(0.1f)] public float escapeJumpDuration = 1.05f;
     [Min(0.1f)] public float escapeGlideDuration = 4.25f;
     [Min(1f)] public float forkliftSpeedBonusMultiplier = 1.10f;
@@ -92,6 +96,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
     private Quaternion penguinBaseRotation;
     private Quaternion boardingStartRotation;
     private Transform escapeFootPivot;
+    private Vector3 escapeRunBaseLocalScale;
     private GameObject speedBonusSign;
     private float stateElapsed;
     private float speedBonusSignExpiry;
@@ -170,6 +175,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
             case State.Landed: UpdateLanded(); break;
             case State.Boarding: UpdateBoarding(); break;
             case State.Escaping: UpdateEscaping(); break;
+            case State.EscapeCrouching: UpdateEscapeCrouch(); break;
             case State.EscapeJump: UpdateEscapeJump(); break;
             case State.EscapeGlide: UpdateEscapeGlide(); break;
         }
@@ -337,9 +343,10 @@ public sealed class PenguinEncounterController : MonoBehaviour
         if (boardOffset.sqrMagnitude < 0.04f) boardOffset = -forklift.transform.forward * 0.75f;
         var seat = driverSeatAnchor != null ? driverSeatAnchor : forklift.transform;
         var seatedRotation = GetSeatedPenguinRotation(seat);
-        // Begin precisely opposite to the final driving direction so the
-        // visible 180-degree turn happens while the penguin swings inside.
-        boardingStartRotation = seatedRotation * Quaternion.Euler(0f, 180f, 0f);
+        // Begin precisely opposite to the final driving direction. Apply
+        // this around world-up before the FBX base rotation so the penguin
+        // remains upright throughout the visible half-turn.
+        boardingStartRotation = Quaternion.AngleAxis(180f, Vector3.up) * seatedRotation;
         penguin.transform.rotation = boardingStartRotation;
         stateElapsed = 0f;
         state = State.Boarding;
@@ -358,10 +365,10 @@ public sealed class PenguinEncounterController : MonoBehaviour
         var arcPosition = pivot.position + offset * Mathf.Lerp(radius, 0.22f, smooth);
         arcPosition.y = Mathf.Lerp(boardStart.y, seat.position.y + 0.16f, smooth) + Mathf.Sin(progress * Mathf.PI) * 0.60f;
         penguin.transform.position = Vector3.Lerp(arcPosition, seat.position, smooth * smooth);
-        penguin.transform.rotation = Quaternion.Slerp(
-            boardingStartRotation,
-            GetSeatedPenguinRotation(seat),
-            smooth);
+        // An explicit yaw avoids Quaternion.Slerp choosing an arbitrary
+        // axis for an exact 180° turn; the model can never roll onto its side.
+        penguin.transform.rotation = Quaternion.AngleAxis(180f * (1f - smooth), Vector3.up) *
+                                     GetSeatedPenguinRotation(seat);
         if (progress < 1f) return;
 
         penguin.transform.SetParent(seat, true);
@@ -410,6 +417,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
         // that only the foot pivot moves; nothing is snapped upward each
         // frame, so the penguin cannot appear to hop.
         KeepPenguinAboveGround(landingPosition.y);
+        escapeRunBaseLocalScale = penguin.transform.localScale;
         stateElapsed = 0f;
         state = State.Escaping;
     }
@@ -445,13 +453,47 @@ public sealed class PenguinEncounterController : MonoBehaviour
         }
         else
         {
-            BeginEscapeJump();
+            BeginEscapeCrouch();
         }
+    }
+
+    private void BeginEscapeCrouch()
+    {
+        if (penguin == null || escapeFootPivot == null)
+        {
+            state = State.Finished;
+            return;
+        }
+
+        // Lock the feet to the concrete while the upper body compresses. The
+        // following upward leap therefore reads as a deliberate push-off,
+        // instead of as an object that simply starts flying.
+        stateElapsed = 0f;
+        state = State.EscapeCrouching;
+    }
+
+    private void UpdateEscapeCrouch()
+    {
+        if (penguin == null || escapeFootPivot == null)
+        {
+            state = State.Finished;
+            return;
+        }
+
+        stateElapsed += Time.deltaTime;
+        var progress = Mathf.Clamp01(stateElapsed / Mathf.Max(0.05f, escapeCrouchDuration));
+        var crouch = Mathf.SmoothStep(0f, 1f, progress);
+        SetEscapeVisualScale(Mathf.Lerp(1f, escapeCrouchScaleY, crouch));
+        if (progress >= 1f) BeginEscapeJump();
     }
 
     private void BeginEscapeJump()
     {
         if (penguin == null) { state = State.Finished; return; }
+
+        // Return to normal height on the moment of take-off. The feet remain
+        // at their contact point until the actual jump begins one line below.
+        SetEscapeVisualScale(1f);
 
         // The pivot owns the model during the grounded run. Detach before
         // flying so the foot point remains fixed only during that run.
@@ -476,6 +518,28 @@ public sealed class PenguinEncounterController : MonoBehaviour
         FacePenguinAlong(GetEscapeFlightDirection());
         stateElapsed = 0f;
         state = State.EscapeJump;
+    }
+
+    private void SetEscapeVisualScale(float verticalMultiplier)
+    {
+        if (penguin == null) return;
+        if (escapeRunBaseLocalScale.sqrMagnitude < 0.0001f)
+        {
+            escapeRunBaseLocalScale = penguin.transform.localScale;
+        }
+
+        // Keep the current sole position, rather than the pivot's origin:
+        // imported models often have their root several centimetres above the
+        // floor and that offset differs from the visual foot position.
+        var currentFootY = GetPenguinFootPosition().y;
+        var scale = escapeRunBaseLocalScale;
+        scale.y *= verticalMultiplier;
+        penguin.transform.localScale = scale;
+
+        // Renderer bounds are used because the imported model's root is not
+        // guaranteed to sit exactly at the soles of the penguin's feet.
+        var footOffset = currentFootY - GetPenguinFootPosition().y;
+        penguin.transform.position += Vector3.up * footOffset;
     }
 
     private void UpdateEscapeJump()
@@ -521,6 +585,14 @@ public sealed class PenguinEncounterController : MonoBehaviour
 
     private void CreateWarningSign()
     {
+        // The landing callout introduces the penguin in Level 2 only.
+        // Later levels keep the encounter and target marker without repeating
+        // the large facade message.
+        if (LevelProgression.CurrentLevel != FirstPenguinLevel)
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(warningLabel)) return;
 
         warningSign = new GameObject("Penguin_Approach_Warning") { hideFlags = HideFlags.DontSave };
@@ -529,9 +601,9 @@ public sealed class PenguinEncounterController : MonoBehaviour
         warningText.anchor = TextAnchor.MiddleCenter;
         warningText.alignment = TextAlignment.Center;
         warningText.fontStyle = FontStyle.Bold;
-        warningText.fontSize = 128;
-        warningText.characterSize = 0.11f;
-        warningText.color = new Color(0.08f, 0.95f, 1f, 1f);
+        warningText.fontSize = 152;
+        warningText.characterSize = 0.13f;
+        warningText.color = Color.black;
 
         warningRenderer = warningText.GetComponent<Renderer>();
         if (warningRenderer != null)
@@ -711,7 +783,11 @@ public sealed class PenguinEncounterController : MonoBehaviour
             toCamera = -camera.transform.forward;
             toCamera.y = 0f;
         }
-        FacePenguinAlong(toCamera);
+        // The current imported rig is upright with the parachute above it,
+        // but its visible beak is opposite the FBX forward axis. Reverse the
+        // camera vector so the penguin descends face-first toward the main
+        // camera rather than showing its back.
+        FacePenguinAlong(-toCamera);
     }
 
     private void FacePenguinAlong(Vector3 direction)
@@ -999,9 +1075,9 @@ public sealed class PenguinEncounterController : MonoBehaviour
     {
         var root = new GameObject("Penguin_Landing_Target") { hideFlags = HideFlags.DontSave };
         root.transform.position = position + Vector3.up * 0.012f;
-        CreateMarkerDisc("Outer_Ring", root.transform, 0f, 1.35f, new Color(1f, 0.12f, 0.06f));
-        CreateMarkerDisc("Inner_Ring", root.transform, 0.01f, 0.82f, new Color(1f, 0.94f, 0.64f));
-        CreateMarkerDisc("Bullseye", root.transform, 0.02f, 0.29f, new Color(1f, 0.12f, 0.06f));
+        CreateMarkerDisc("Outer_Ring", root.transform, 0f, 2.70f, new Color(1f, 0.12f, 0.06f));
+        CreateMarkerDisc("Inner_Ring", root.transform, 0.01f, 1.64f, new Color(1f, 0.94f, 0.64f));
+        CreateMarkerDisc("Bullseye", root.transform, 0.02f, 0.58f, new Color(1f, 0.12f, 0.06f));
         return root;
     }
 

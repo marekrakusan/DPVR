@@ -13,6 +13,7 @@ public sealed class GamePauseOverlay : MonoBehaviour
     public string pausedLabel = "Paused";
     public string continueLabel = "Continue";
     public string restartLabel = "Restart";
+    public string mainMenuLabel = "Main Menu";
 
     public static bool IsPaused { get; private set; }
 
@@ -26,6 +27,7 @@ public sealed class GamePauseOverlay : MonoBehaviour
 
     private void Update()
     {
+        if (LevelProgression.IsMainMenuVisible) return;
         var keyboard = Keyboard.current;
         if (keyboard == null)
         {
@@ -80,6 +82,15 @@ public sealed class GamePauseOverlay : MonoBehaviour
     {
         IsPaused = false;
         Time.timeScale = 1f;
+        LevelProgression.RegisterManualRestart();
+        SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
+    }
+
+    private void MainMenu()
+    {
+        IsPaused = false;
+        Time.timeScale = 1f;
+        LevelProgression.ReturnToMainMenu();
         SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
     }
 
@@ -113,9 +124,12 @@ public sealed class GamePauseOverlay : MonoBehaviour
             padding = new RectOffset(12, 12, 8, 8),
         };
 
+        DrawDarkPanel(new Rect(centreX - width * 0.5f - 24f, centreY - 140f, width + 48f, 326f));
+
         GUI.Label(new Rect(centreX - width * 0.5f, centreY - 116f, width, 72f), pausedLabel, headlineStyle);
         var continueRect = new Rect(centreX - 135f, centreY - 22f, 270f, 48f);
         var restartRect = new Rect(centreX - 135f, centreY + 42f, 270f, 48f);
+        var menuRect = new Rect(centreX - 135f, centreY + 106f, 270f, 48f);
 
         if (GUI.Button(continueRect, continueLabel, buttonStyle))
         {
@@ -126,5 +140,19 @@ public sealed class GamePauseOverlay : MonoBehaviour
         {
             RestartCurrentLevel();
         }
+        if (GUI.Button(menuRect, mainMenuLabel, buttonStyle)) MainMenu();
+    }
+
+    private static void DrawDarkPanel(Rect rect)
+    {
+        var previous = GUI.color;
+        GUI.color = new Color(0.018f, 0.028f, 0.050f, 0.94f);
+        GUI.DrawTexture(rect, Texture2D.whiteTexture);
+        GUI.color = new Color(0.34f, 0.42f, 0.52f, 0.84f);
+        GUI.DrawTexture(new Rect(rect.x, rect.y, rect.width, 2f), Texture2D.whiteTexture);
+        GUI.DrawTexture(new Rect(rect.x, rect.yMax - 2f, rect.width, 2f), Texture2D.whiteTexture);
+        GUI.DrawTexture(new Rect(rect.x, rect.y, 2f, rect.height), Texture2D.whiteTexture);
+        GUI.DrawTexture(new Rect(rect.xMax - 2f, rect.y, 2f, rect.height), Texture2D.whiteTexture);
+        GUI.color = previous;
     }
 }
