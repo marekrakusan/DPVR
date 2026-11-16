@@ -46,14 +46,52 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
 
     private static void CreateForLoadedScene(Scene scene, LoadSceneMode mode)
     {
-        if (!scene.IsValid() || scene.name != "FactoryYard" ||
-            LevelProgression.CurrentLevel != LevelNumber ||
-            activeController != null ||
-            Object.FindAnyObjectByType<LevelFiveExteriorCameraController>() != null)
+        if (!scene.IsValid() || scene.name != "FactoryYard")
         {
             return;
         }
 
+        EnsureForCurrentScene();
+    }
+
+    /// <summary>
+    /// Keeps the Level-5 exterior view available after a retry even if the
+    /// Editor retained an inactive runtime camera controller from an older
+    /// round.
+    /// </summary>
+    public static void EnsureForCurrentScene()
+    {
+        var scene = SceneManager.GetActiveScene();
+        if (!scene.IsValid() || scene.name != "FactoryYard" ||
+            LevelProgression.CurrentLevel != LevelNumber)
+        {
+            return;
+        }
+
+        if (activeController != null && activeController.enabled &&
+            activeController.gameObject.activeInHierarchy &&
+            activeController.gameObject.scene == scene)
+        {
+            return;
+        }
+
+        foreach (var candidate in Resources.FindObjectsOfTypeAll<LevelFiveExteriorCameraController>())
+        {
+            if (candidate == null || candidate.gameObject.scene != scene)
+            {
+                continue;
+            }
+
+            if (candidate.enabled && candidate.gameObject.activeInHierarchy)
+            {
+                activeController = candidate;
+                return;
+            }
+
+            Object.Destroy(candidate.gameObject);
+        }
+
+        activeController = null;
         var root = new GameObject("Runtime_Level5_Exterior_Camera")
         {
             hideFlags = HideFlags.DontSave
@@ -214,7 +252,7 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
             : new Vector3(0f, 0f, 15f);
         var parkingPosition = exteriorTruck != null
             ? exteriorTruck.position
-            : new Vector3(20f, 0f, 25.75f);
+            : new Vector3(25f, 0f, 29.75f);
 
         // Framing the midpoint guarantees that both the gate and waiting
         // truck stay in view. A small bias toward the forklift preserves its

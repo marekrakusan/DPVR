@@ -91,6 +91,12 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
 
     private void Awake()
     {
+        // The normal scene-loaded hook creates the bomb controller. Calling
+        // this from the persistent coordinator as well makes later levels
+        // reliable after a retry or an Editor session that retains runtime
+        // DontSave objects.
+        BombHazardController.EnsureForCurrentScene();
+
         // The active level shortens the fall spacing before Start plans the
         // first route, so every scheduled departure uses its own cadence.
         var delayMultiplier = LevelProgression.FallDelayMultiplier;

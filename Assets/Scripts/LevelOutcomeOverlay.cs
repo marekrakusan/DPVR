@@ -110,8 +110,13 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
         }
     }
 
-    private static void AdvanceToNextLevel()
+    private void AdvanceToNextLevel()
     {
+        // Advancing changes CurrentLevel immediately, while Unity loads the
+        // reused scene on the following frame. Hide this overlay first so a
+        // "Final Level" button cannot briefly redraw as "NEXT LEVEL" during
+        // that one-frame transition.
+        state = OutcomeState.Hidden;
         LevelProgression.Advance();
         SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
     }

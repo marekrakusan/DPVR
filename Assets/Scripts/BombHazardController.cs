@@ -16,11 +16,15 @@ public sealed class BombHazardController : MonoBehaviour
 {
     private const int FirstBombLevel = 3;
     private const float GroundHeight = 0.025f;
-    // Keep the warning visible for a full second longer before the fall starts.
-    private const float TargetLeadTime = 1.65f;
+    // Keep the target visible for three full seconds before the fall starts.
+    private const float TargetLeadTime = 3.0f;
     private const float BombFallHeight = 20f;
     private const float BombFallDuration = 1.55f;
-    private const float DirectForkliftHitRadius = 0.92f;
+    // A strike can clip a wheel, mast or fork tip rather than landing at the
+    // transform pivot. Give the entire visible vehicle a modest safety
+    // margin so every genuine edge hit costs speed.
+    private const float ForkliftImpactPadding = 0.48f;
+    private const float DirectForkliftHitRadius = 1.35f;
     private const float BombHitSpeedPenalty = 0.05f;
     private const int SampleRate = 22050;
     // Both hazard cues deliberately stay below the package-catch feedback in
@@ -28,7 +32,7 @@ public sealed class BombHazardController : MonoBehaviour
     private const float FallingWhistleVolume = 0.20f;
     private const float ExplosionVolume = 0.16f;
     private const float ExplosionCoreScale = 0.30f;
-    private const float ExplosionMaximumScale = 5.0f;
+    private const float ExplosionMaximumScale = 5.7f;
     private const float ExplosionDuration = 0.52f;
 
     // Eight uneven long shards, separated by short fractured breaks. Their
@@ -156,13 +160,56 @@ public sealed class BombHazardController : MonoBehaviour
 
     private static void CreateForLoadedScene(Scene scene, LoadSceneMode mode)
     {
-        if (!scene.IsValid() || scene.name != "FactoryYard" ||
-            LevelProgression.CurrentLevel < FirstBombLevel ||
-            activeController != null)
+        if (!scene.IsValid() || scene.name != "FactoryYard")
         {
             return;
         }
 
+        EnsureForCurrentScene();
+    }
+
+    /// <summary>
+    /// Makes bomb hazards self-healing across retries, skip codes and Editor
+    /// configurations that keep runtime DontSave objects alive. A disabled
+    /// controller from an older round must never block Level 3–5 from
+    /// receiving a fresh subscription to parcel-arrival events.
+    /// </summary>
+    public static void EnsureForCurrentScene()
+    {
+        var scene = SceneManager.GetActiveScene();
+        if (!scene.IsValid() || scene.name != "FactoryYard" ||
+            LevelProgression.CurrentLevel < FirstBombLevel)
+        {
+            return;
+        }
+
+        if (activeController != null && activeController.enabled &&
+            activeController.gameObject.activeInHierarchy &&
+            activeController.gameObject.scene == scene)
+        {
+            return;
+        }
+
+        // A stopped controller belongs to a previous campaign end. Dispose
+        // it before creating the new round's controller, rather than letting
+        // its static reference suppress all later bomb plans.
+        foreach (var candidate in Resources.FindObjectsOfTypeAll<BombHazardController>())
+        {
+            if (candidate == null || candidate.gameObject.scene != scene)
+            {
+                continue;
+            }
+
+            if (candidate.enabled && candidate.gameObject.activeInHierarchy)
+            {
+                activeController = candidate;
+                return;
+            }
+
+            Object.Destroy(candidate.gameObject);
+        }
+
+        activeController = null;
         var root = new GameObject("Runtime_Bomb_Hazards") { hideFlags = HideFlags.DontSave };
         root.AddComponent<BombHazardController>();
     }
@@ -281,15 +328,40 @@ public sealed class BombHazardController : MonoBehaviour
 
     private bool IsDirectForkliftImpact(Vector3 impactPosition)
     {
-        // Use the actual vehicle colliders whenever possible. This avoids a
-        // near miss beside a wheel counting as a hit just because the model's
-        // transform happens to be near the impact point.
+        // Use the combined vehicle footprint, including the forks and mast.
+        // An impact on the outer edge should count; visually clipping a wheel
+        // must not look like a harmless near miss.
+        var hasFootprint = false;
+        var footprint = new Bounds();
         foreach (var collider in forklift.GetComponentsInChildren<Collider>(true))
         {
             if (!collider.enabled || !collider.gameObject.activeInHierarchy) continue;
+
+            if (!hasFootprint)
+            {
+                footprint = collider.bounds;
+                hasFootprint = true;
+            }
+            else
+            {
+                footprint.Encapsulate(collider.bounds);
+            }
+
             var closest = collider.ClosestPoint(impactPosition);
             closest.y = impactPosition.y;
-            if ((closest - impactPosition).sqrMagnitude <= 0.25f * 0.25f) return true;
+            if ((closest - impactPosition).sqrMagnitude <= ForkliftImpactPadding * ForkliftImpactPadding)
+            {
+                return true;
+            }
+        }
+
+        if (hasFootprint &&
+            impactPosition.x >= footprint.min.x - ForkliftImpactPadding &&
+            impactPosition.x <= footprint.max.x + ForkliftImpactPadding &&
+            impactPosition.z >= footprint.min.z - ForkliftImpactPadding &&
+            impactPosition.z <= footprint.max.z + ForkliftImpactPadding)
+        {
+            return true;
         }
 
         var horizontal = impactPosition - forklift.transform.position;
@@ -610,9 +682,10 @@ public sealed class BombHazardController : MonoBehaviour
             hideFlags = HideFlags.DontSave
         };
         speedPenaltySign.transform.SetParent(forklift.transform, false);
-        // Place the red response on the opposite side of the green penguin
-        // bonus so both messages remain readable if they happen together.
-        speedPenaltySign.transform.localPosition = new Vector3(-2.05f, 2.35f, -0.25f);
+        // Use the exact same reference offset as the green speed bonus. Its
+        // world position is kept on the camera-facing side below, so either
+        // response remains readable beside the forklift.
+        speedPenaltySign.transform.localPosition = new Vector3(2.05f, 2.35f, -0.25f);
 
         var text = speedPenaltySign.AddComponent<TextMesh>();
         text.text = "Speed -5";
@@ -653,12 +726,32 @@ public sealed class BombHazardController : MonoBehaviour
             return;
         }
 
+        PositionSpeedPenaltySign(camera);
         var toCamera = speedPenaltySign.transform.position - camera.transform.position;
         if (toCamera.sqrMagnitude > 0.0001f)
         {
             // TextMesh is readable from its local -Z direction.
             speedPenaltySign.transform.rotation = Quaternion.LookRotation(toCamera, camera.transform.up);
         }
+    }
+
+    private void PositionSpeedPenaltySign(Camera camera)
+    {
+        if (speedPenaltySign == null || forklift == null || camera == null)
+        {
+            return;
+        }
+
+        var side = camera.transform.right;
+        side.y = 0f;
+        if (side.sqrMagnitude < 0.0001f) side = forklift.transform.right;
+        side.Normalize();
+        var towardCamera = camera.transform.position - forklift.transform.position;
+        towardCamera.y = 0f;
+        if (towardCamera.sqrMagnitude > 0.0001f) towardCamera.Normalize();
+        speedPenaltySign.transform.position = forklift.transform.position +
+                                              side * 2.05f + Vector3.up * 2.35f +
+                                              towardCamera * 0.15f;
     }
 
     private Camera GetGameplayCamera()

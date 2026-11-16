@@ -265,18 +265,42 @@ public sealed class ForkliftFullLoadReward : MonoBehaviour
 
     private void FaceMessageCamera()
     {
-        if (messageRoot == null || Camera.main == null)
+        var camera = GetGameplayCamera();
+        if (messageRoot == null || camera == null)
         {
             return;
         }
 
+        // Keep the original side/up offsets, but express them relative to the
+        // active gameplay camera rather than the forklift's steering angle.
+        // The message therefore stays beside the vehicle and cannot swing
+        // behind its cab from the player's normal camera view.
+        var side = camera.transform.right;
+        side.y = 0f;
+        if (side.sqrMagnitude < 0.0001f) side = transform.right;
+        side.Normalize();
+        var towardCamera = camera.transform.position - transform.position;
+        towardCamera.y = 0f;
+        if (towardCamera.sqrMagnitude > 0.0001f) towardCamera.Normalize();
+        messageRoot.transform.position = transform.position +
+                                         side * 2.35f + Vector3.up * 2.65f +
+                                         towardCamera * 0.18f;
+
         // TextMesh renders toward its local -Z face, so point local +Z away
         // from the camera to keep the "Well Done!" text readable.
-        var direction = messageRoot.transform.position - Camera.main.transform.position;
+        var direction = messageRoot.transform.position - camera.transform.position;
         if (direction.sqrMagnitude > 0.0001f)
         {
-            messageRoot.transform.rotation = Quaternion.LookRotation(direction, Vector3.up);
+            messageRoot.transform.rotation = Quaternion.LookRotation(direction, camera.transform.up);
         }
+    }
+
+    private static Camera GetGameplayCamera()
+    {
+        var camera = Camera.main;
+        return camera != null && camera.isActiveAndEnabled
+            ? camera
+            : UnityEngine.Object.FindAnyObjectByType<Camera>();
     }
 
     private static Material CreateRuntimeMaterial(Color color)

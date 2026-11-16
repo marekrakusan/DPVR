@@ -77,13 +77,55 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
 
     private static void CreateForLoadedScene(Scene scene, LoadSceneMode mode)
     {
-        if (!scene.IsValid() || scene.name != "FactoryYard" ||
-            LevelProgression.CurrentLevel != LevelNumber ||
-            Object.FindAnyObjectByType<LevelFiveTruckScenario>() != null)
+        if (!scene.IsValid() || scene.name != "FactoryYard")
         {
             return;
         }
 
+        EnsureForCurrentScene();
+    }
+
+    /// <summary>
+    /// Recreates the final-level runtime scenario after a retry or an Editor
+    /// session that retained a stale DontSave object. Without this fallback,
+    /// a stopped previous scenario could leave the in-yard decoy behaving as
+    /// an ordinary delivery truck and make the real exterior target vanish.
+    /// </summary>
+    public static void EnsureForCurrentScene()
+    {
+        var scene = SceneManager.GetActiveScene();
+        if (!scene.IsValid() || scene.name != "FactoryYard" ||
+            LevelProgression.CurrentLevel != LevelNumber)
+        {
+            return;
+        }
+
+        if (activeScenario != null && activeScenario.enabled &&
+            activeScenario.gameObject.activeInHierarchy &&
+            activeScenario.gameObject.scene == scene)
+        {
+            activeScenario.RefreshExternalTruckPlacement();
+            return;
+        }
+
+        foreach (var candidate in Resources.FindObjectsOfTypeAll<LevelFiveTruckScenario>())
+        {
+            if (candidate == null || candidate.gameObject.scene != scene)
+            {
+                continue;
+            }
+
+            if (candidate.enabled && candidate.gameObject.activeInHierarchy)
+            {
+                activeScenario = candidate;
+                activeScenario.RefreshExternalTruckPlacement();
+                return;
+            }
+
+            Object.Destroy(candidate.gameObject);
+        }
+
+        activeScenario = null;
         var root = new GameObject("Runtime_Level5_Truck_Scenario")
         {
             hideFlags = HideFlags.DontSave
@@ -217,32 +259,36 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         forkliftLoad.SetTruckLoadingLift(false);
         yield return new WaitForSeconds(Mathf.Max(0.05f, forkliftLoad.truckLiftDuration));
 
-        // The Level-5 exterior delivery ends with a visible five-bomb strike
-        // on the unloaded truck. All impact points use its complete bounds,
-        // including the temporarily hidden tarp, so the central hit is always
-        // on the roof rather than on the road beside it.
-        yield return StartCoroutine(DropExternalDeliveryBombs());
-
         externalDeliveryComplete = true;
         decoyTruck?.CompleteLevelFiveExternalDelivery(transferredCount);
     }
 
-    private IEnumerator DropExternalDeliveryBombs()
+    private IEnumerator DropLureTruckBombs()
     {
-        if (externalTruckVisual == null)
+        if (decoyTruck == null || decoyTruck.truckVisual == null)
         {
             yield break;
         }
 
-        var bounds = GetCompleteRendererBounds(externalTruckVisual, externalTruckRoot.position);
+        // The tarp is normally hidden while the decoy receives the packages.
+        // Its disabled renderers still define the cargo roof, guaranteeing a
+        // central roof strike among the five bombs. Place the other strikes
+        // in the truck's own axes, not in an axis-aligned world bounding box:
+        // the latter could put a strike visibly behind a rotated truck.
+        var bounds = GetCompleteRendererBounds(decoyTruck.truckVisual, decoyTruck.transform.position);
         var roofY = bounds.max.y - 0.03f;
+        var cargoCentre = decoyTruck.cargoAnchor != null
+            ? decoyTruck.cargoAnchor.position
+            : bounds.center;
+        var right = decoyTruck.transform.right;
+        var forward = decoyTruck.transform.forward;
         var impacts = new[]
         {
-            new Vector3(bounds.center.x, roofY, bounds.center.z),
-            new Vector3(bounds.center.x - bounds.extents.x * 0.34f, roofY, bounds.center.z + bounds.extents.z * 0.24f),
-            new Vector3(bounds.center.x + bounds.extents.x * 0.31f, roofY, bounds.center.z - bounds.extents.z * 0.27f),
-            new Vector3(bounds.center.x - bounds.extents.x * 0.16f, roofY, bounds.center.z - bounds.extents.z * 0.38f),
-            new Vector3(bounds.center.x + bounds.extents.x * 0.18f, roofY, bounds.center.z + bounds.extents.z * 0.38f)
+            new Vector3(cargoCentre.x, roofY, cargoCentre.z),
+            WithRoofHeight(cargoCentre + right * 0.62f + forward * 0.92f, roofY),
+            WithRoofHeight(cargoCentre - right * 0.62f - forward * 0.78f, roofY),
+            WithRoofHeight(cargoCentre + right * 0.42f - forward * 1.12f, roofY),
+            WithRoofHeight(cargoCentre - right * 0.42f + forward * 1.10f, roofY)
         };
 
         for (var index = 0; index < impacts.Length; index++)
@@ -259,19 +305,7 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         // first bomb appears above its covered-off cargo bed.
         yield return new WaitForSeconds(0.45f);
 
-        var bounds = GetRendererBounds(decoyTruck.truckVisual, decoyTruck.transform.position);
-        var leftImpact = new Vector3(
-            bounds.center.x - bounds.extents.x * 0.36f,
-            bounds.max.y - 0.05f,
-            bounds.center.z + bounds.extents.z * 0.18f);
-        var rightImpact = new Vector3(
-            bounds.center.x + bounds.extents.x * 0.28f,
-            bounds.max.y - 0.05f,
-            bounds.center.z - bounds.extents.z * 0.22f);
-
-        StartCoroutine(DropLureBomb(leftImpact, 0f));
-        StartCoroutine(DropLureBomb(rightImpact, 0.26f));
-        yield return new WaitForSeconds(LureBombFallDuration + 0.75f);
+        yield return StartCoroutine(DropLureTruckBombs());
 
         TurnDecoyIntoWreck();
         yield return new WaitForSeconds(0.35f);
@@ -409,6 +443,31 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         SetExternalCargoPresentation(true);
     }
 
+    private void RefreshExternalTruckPlacement()
+    {
+        if (externalTruckRoot == null || decoyTruck == null)
+        {
+            return;
+        }
+
+        // Clear the obsolete runtime strip if a retry retained it from the
+        // earlier layout. The authored north road is the only road needed.
+        if (GameObject.Find("North_Access_Road") != null)
+        {
+            var obsoleteRoad = GameObject.Find("Level5_Exterior_Loading_Road");
+            if (obsoleteRoad != null)
+            {
+                Destroy(obsoleteRoad);
+            }
+            exteriorLoadingRoad = null;
+        }
+
+        // A retained DontSave object from a previous retry must not keep the
+        // earlier, wall-intersecting parking position.
+        externalTruckRoot.position = GetExteriorLoadingPosition();
+        externalTruckRoot.rotation = Quaternion.Euler(0f, 90f, 0f);
+    }
+
     private Transform CreateMatchingAnchor(string objectName, Transform source, Vector3 fallbackPosition)
     {
         var result = new GameObject(objectName).transform;
@@ -523,18 +582,26 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
 
     private void CreateExteriorLoadingRoad()
     {
-        // The grass strip beside the north facade is covered only in the final
-        // level.  Keeping this visual road runtime-only protects any manual
-        // adjustments the player made to the authored exterior layout.
+        // The authored north access road already covers the legal Level-5
+        // parking position. Do not create a duplicate strip through the main
+        // hall, which was the cause of the truck appearing inside its wall.
+        var existingRoad = GameObject.Find("North_Access_Road");
+        if (existingRoad != null)
+        {
+            return;
+        }
+
+        // Fallback only for a deliberately stripped-down scene without that
+        // authored road. It remains north of the building rather than inside
+        // its Z=15..25 footprint.
         exteriorLoadingRoad = GameObject.CreatePrimitive(PrimitiveType.Cube);
         exteriorLoadingRoad.name = "Level5_Exterior_Loading_Road";
         exteriorLoadingRoad.hideFlags = HideFlags.DontSave;
-        exteriorLoadingRoad.transform.position = new Vector3(16f, 0.013f, 23.4f);
-        exteriorLoadingRoad.transform.localScale = new Vector3(30f, 0.018f, 12.2f);
+        exteriorLoadingRoad.transform.position = new Vector3(16f, 0.013f, 32f);
+        exteriorLoadingRoad.transform.localScale = new Vector3(30f, 0.018f, 5.5f);
         Destroy(exteriorLoadingRoad.GetComponent<Collider>());
 
         var renderer = exteriorLoadingRoad.GetComponent<Renderer>();
-        var existingRoad = GameObject.Find("North_Access_Road");
         var existingRoadRenderer = existingRoad != null ? existingRoad.GetComponent<Renderer>() : null;
         if (renderer != null && existingRoadRenderer != null && existingRoadRenderer.sharedMaterial != null)
         {
@@ -550,7 +617,16 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
     {
         // Preserve the vertically corrected truck position the player set in
         // Unity rather than guessing a model-specific wheel Y.
-        return new Vector3(20f, decoyTruck.transform.position.y, 25.75f);
+        // This is three metres closer to the gate than the prior parking
+        // point, while remaining north of the main hall and at least one
+        // metre clear of its east wall. It sits on North_Access_Road.
+        return new Vector3(25f, decoyTruck.transform.position.y, 29.75f);
+    }
+
+    private static Vector3 WithRoofHeight(Vector3 position, float height)
+    {
+        position.y = height;
+        return position;
     }
 
     private static float HorizontalDistance(Vector3 a, Vector3 b)
@@ -642,7 +718,7 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         flash.name = "Level5_Lure_Truck_Explosion";
         flash.hideFlags = HideFlags.DontSave;
         flash.transform.position = position + Vector3.up * 0.22f;
-        flash.transform.localScale = Vector3.one * 1.45f;
+        flash.transform.localScale = Vector3.one * 1.75f;
         AssignMaterial(flash.GetComponent<Renderer>(), GetLureExplosionMaterial());
         Destroy(flash.GetComponent<Collider>());
         Destroy(flash, 0.18f);

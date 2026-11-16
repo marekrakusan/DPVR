@@ -13,6 +13,8 @@ public sealed class ForkliftLoadCounter : MonoBehaviour
     // These values are kept together so the spacing and padding remain
     // consistent when the maximum number of lives changes in a later level.
     private const float IndicatorPadding = 0.25f;
+    private const float ScoreVerticalPadding = 0.10f;
+    private const float LifePanelExtraPadding = 0.16f;
     private const float SideIndicatorScale = 1.5f;
     private const float LifeIconSpacingX = 0.87f;
     private const float LifeIconSpacingY = 0.57f;
@@ -20,8 +22,13 @@ public sealed class ForkliftLoadCounter : MonoBehaviour
     private const float LifeIconVisualHeight = 0.60f;
     private const float LifeIconVisualCenterX = 0.12f;
     private const float LifeIconVisualCenterY = 0.09f;
-    private const float FirstLifeIconX = -5.82f;
-    private const float ScoreIndicatorX = 4.2f;
+    // Move the outer facade panels out to the same side alignment as the
+    // adjacent windows. These values are local to the central counter only;
+    // no authored window is moved.
+    private const float FirstLifeIconX = -7.10f;
+    // Shift the total-score board just far enough right for its left edge to
+    // line up with the adjacent window trim. The authored windows stay put.
+    private const float ScoreIndicatorX = 6.55f;
     private const float ScoreCharacterSize = 0.15f;
     private const float CounterTopFallback = 1.10f;
 
@@ -154,7 +161,7 @@ public sealed class ForkliftLoadCounter : MonoBehaviour
         if (totalScoreText != null && score != lastCampaignScore)
         {
             lastCampaignScore = score;
-            totalScoreText.text = score.ToString("00");
+            totalScoreText.text = $"Total: {score:00}";
             LayoutScoreBackdrop();
         }
 
@@ -202,12 +209,12 @@ public sealed class ForkliftLoadCounter : MonoBehaviour
             var panelTop = GetMainCounterTopLocalY();
 
             livesBackdrop.transform.localScale = new Vector3(
-                right - left + IndicatorPadding * 2f,
-                panelTop - bottom + IndicatorPadding,
+                right - left + (IndicatorPadding + LifePanelExtraPadding) * 2f,
+                panelTop - bottom + IndicatorPadding + LifePanelExtraPadding,
                 0.018f);
             livesBackdrop.transform.localPosition = new Vector3(
                 (left + right) * 0.5f,
-                (panelTop + bottom - IndicatorPadding) * 0.5f,
+                (panelTop + bottom - IndicatorPadding - LifePanelExtraPadding) * 0.5f,
                 -0.14f);
         }
     }
@@ -287,11 +294,11 @@ public sealed class ForkliftLoadCounter : MonoBehaviour
             return;
         }
 
-        // Move only the number. The panel's top is then held precisely at
-        // the top of the main counter, with a quarter metre above the glyph.
+        // Keep the panel top aligned with the main board, but use a tighter
+        // vertical margin for the compact "Total" label and score.
         var panelTop = GetMainCounterTopLocalY();
         totalScoreText.transform.localPosition += Vector3.up *
-                                                   (panelTop - IndicatorPadding - digitBounds.max.y);
+                                                   (panelTop - ScoreVerticalPadding - digitBounds.max.y);
 
         if (!TryGetCounterLocalBounds(renderer.bounds, out digitBounds))
         {
@@ -300,7 +307,7 @@ public sealed class ForkliftLoadCounter : MonoBehaviour
 
         var left = digitBounds.min.x - IndicatorPadding;
         var right = digitBounds.max.x + IndicatorPadding;
-        var bottom = digitBounds.min.y - IndicatorPadding;
+        var bottom = digitBounds.min.y - ScoreVerticalPadding;
         scoreBackdrop.transform.localScale = new Vector3(
             right - left,
             panelTop - bottom,

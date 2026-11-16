@@ -762,12 +762,35 @@ public sealed class PenguinEncounterController : MonoBehaviour
 
         var camera = GetGameplayCamera();
         if (camera == null) return;
+        PositionSpeedBonusSign(camera);
         var toCamera = speedBonusSign.transform.position - camera.transform.position;
         if (toCamera.sqrMagnitude > 0.0001f)
         {
             // TextMesh is readable from local -Z.
             speedBonusSign.transform.rotation = Quaternion.LookRotation(toCamera, camera.transform.up);
         }
+    }
+
+    private void PositionSpeedBonusSign(Camera camera)
+    {
+        if (speedBonusSign == null || forklift == null || camera == null)
+        {
+            return;
+        }
+
+        // Preserve the established +10 offset, but keep it on the visible
+        // side of the forklift instead of letting steering rotate it behind
+        // the cab from the main gameplay camera.
+        var side = camera.transform.right;
+        side.y = 0f;
+        if (side.sqrMagnitude < 0.0001f) side = forklift.transform.right;
+        side.Normalize();
+        var towardCamera = camera.transform.position - forklift.transform.position;
+        towardCamera.y = 0f;
+        if (towardCamera.sqrMagnitude > 0.0001f) towardCamera.Normalize();
+        speedBonusSign.transform.position = forklift.transform.position +
+                                            side * 2.05f + Vector3.up * 2.35f +
+                                            towardCamera * 0.15f;
     }
 
     private void FacePenguinToCamera()

@@ -120,6 +120,15 @@ public sealed class DeliveryTruckController : MonoBehaviour
 
     private void Awake()
     {
+        // Level 5 owns a second, stationary delivery truck outside the gate.
+        // Ensure its runtime scenario exists even after retries or Editor
+        // settings that retain a stale temporary object.
+        if (LevelProgression.CurrentLevel == 5)
+        {
+            LevelFiveTruckScenario.EnsureForCurrentScene();
+            LevelFiveExteriorCameraController.EnsureForCurrentScene();
+        }
+
         // Only the automatic delivery truck is sped up here. The forklift is
         // controlled by its own level-based movement system.
         driveSpeed *= VehicleSpeedMultiplier;
@@ -756,7 +765,7 @@ public sealed class DeliveryTruckController : MonoBehaviour
     /// <summary>
     /// Transfers the fork load to this truck without beginning its departure.
     /// It is used only by the Level-5 decoy before the runtime scenario drops
-    /// its two bombs. A failed decoy delivery deliberately does not award a
+    /// its five-bomb strike. A failed decoy delivery deliberately does not award a
     /// full-load forklift colour reward.
     /// </summary>
     public bool BeginLevelFiveLureLoad()
@@ -796,7 +805,7 @@ public sealed class DeliveryTruckController : MonoBehaviour
     /// <summary>
     /// Shows the level failure only after the Level-5 lure crash is visible.
     /// Keeping it separate from <see cref="BeginLevelFiveLureLoad"/> lets the
-    /// player see the two bombs strike the loaded truck first.
+    /// player see all five bombs strike the loaded truck first.
     /// </summary>
     public void CompleteLevelFiveLureFailure()
     {
