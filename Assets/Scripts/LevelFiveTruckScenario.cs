@@ -17,8 +17,17 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
     private const int LevelNumber = 5;
     private const int SampleRate = 22050;
     private const float ExternalLiftDistance = 3.2f;
-    private const float ExternalLoadingDistance = 1.05f;
+    // The outside loading rectangle is deliberately broad enough for the
+    // whole forklift, not just its fork tips. The old one-metre threshold
+    // raised the tines but often never reached the transfer itself.
+    private const float ExternalLoadingDistance = ExternalLiftDistance;
     private const float ExternalGateClearance = 0.35f;
+    private const float ExternalForkliftLoadDuration = 1.0f;
+    private const float ExternalTruckDepartureSpeed = 5.25f;
+    // The cab is at local -Z, therefore the rear of the covered cargo bed is
+    // towards +Z. This leaves the forklift's rear wheels visibly close to the
+    // rear wall instead of centring the vehicle on the truck.
+    private static readonly Vector3 ExteriorForkliftBedPosition = new(0f, 1.18f, 2.35f);
     private const float LureBombFallHeight = 14f;
     private const float LureBombFallDuration = 1.1f;
     // These special Level-5 effects deliberately remain below the forklift
@@ -35,11 +44,14 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
     private Transform externalTruckVisual;
     private Transform externalCargoAnchor;
     private Transform externalLoadingPoint;
+    private Transform externalLoadingZone;
     private GameObject exteriorLoadingRoad;
     private Material exteriorLoadingRoadFallbackMaterial;
+    private Material externalLoadingZoneMaterial;
     private readonly List<GameObject> externalCargoPresentation = new();
     private bool externalTransferInProgress;
     private bool externalDeliveryComplete;
+    private bool externalTruckDeparting;
     private bool lureFailureStarted;
     private Material lureBombMaterial;
     private Material lureExplosionMaterial;
@@ -174,11 +186,31 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         DestroyRuntimeObject(lureBombExplosionClip);
         DestroyRuntimeObject(exteriorLoadingRoad);
         DestroyRuntimeObject(exteriorLoadingRoadFallbackMaterial);
+        DestroyRuntimeObject(externalLoadingZoneMaterial);
     }
 
     private bool HandleExternalTruckLoading(DeliveryTruckController truck)
     {
-        if (truck != decoyTruck || externalTruckRoot == null || forkliftLoad == null)
+        if (truck != decoyTruck)
+        {
+            return false;
+        }
+
+        return UpdateExternalTruckLoading();
+    }
+
+    private void Update()
+    {
+        // The waiting truck outside the gate is a static duplicate, not a
+        // DeliveryTruckController. Poll its loading zone while the player is
+        // nearby so the completed lift immediately transfers the whole
+        // forklift to the cargo bed.
+        UpdateExternalTruckLoading();
+    }
+
+    private bool UpdateExternalTruckLoading()
+    {
+        if (externalTruckRoot == null || forkliftLoad == null)
         {
             return false;
         }
@@ -244,23 +276,58 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
 
     private IEnumerator TransferToExternalTruck()
     {
-        if (externalTransferInProgress || externalCargoAnchor == null || forkliftLoad == null)
+        if (externalTransferInProgress || externalTruckRoot == null || forkliftLoad == null)
         {
             yield break;
         }
 
         externalTransferInProgress = true;
-        var transferredCount = TransferForkliftPackagesTo(externalCargoAnchor);
+        var transferredCount = forkliftLoad.LoadedPackageCount;
+        yield return StartCoroutine(LoadForkliftOntoExternalTruck());
         FactoryAudioController.PlayTruckLoaded();
         forkliftLoad.CelebrateFullLoadAfterTransfer();
 
-        // The boxes visibly leave the raised forks first; their return stroke
-        // then takes the same smooth one second as the lift.
+        // Once the complete loaded forklift is on the bed, its fork carriage
+        // returns smoothly to its normal carrying height.
         forkliftLoad.SetTruckLoadingLift(false);
         yield return new WaitForSeconds(Mathf.Max(0.05f, forkliftLoad.truckLiftDuration));
 
         externalDeliveryComplete = true;
         decoyTruck?.CompleteLevelFiveExternalDelivery(transferredCount);
+        yield return StartCoroutine(DriveLoadedExternalTruckAway());
+    }
+
+    private IEnumerator DriveLoadedExternalTruckAway()
+    {
+        if (externalTruckRoot == null || externalTruckDeparting)
+        {
+            yield break;
+        }
+
+        externalTruckDeparting = true;
+        // The imported truck's cab faces local -Z. It keeps this heading and
+        // drives straight along the north access road, taking the whole
+        // loaded forklift with it into the distance.
+        var roadDirection = -externalTruckRoot.forward;
+        roadDirection.y = 0f;
+        if (roadDirection.sqrMagnitude < 0.0001f)
+        {
+            roadDirection = Vector3.right;
+        }
+
+        var destination = GetNorthAccessRoadEnd(roadDirection, externalTruckRoot.position);
+        FactoryAudioController.SetTruckMotion(TruckMotion.Forward);
+        while (externalTruckRoot != null &&
+               Vector3.SqrMagnitude(externalTruckRoot.position - destination) > 0.01f)
+        {
+            externalTruckRoot.position = Vector3.MoveTowards(
+                externalTruckRoot.position,
+                destination,
+                ExternalTruckDepartureSpeed * Time.deltaTime);
+            yield return null;
+        }
+
+        FactoryAudioController.StopTruckMotion();
     }
 
     private IEnumerator DropLureTruckBombs()
@@ -310,6 +377,9 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         TurnDecoyIntoWreck();
         yield return new WaitForSeconds(0.35f);
         decoyTruck?.CompleteLevelFiveLureFailure();
+        // ShowResult records the failed round synchronously. Clear it only
+        // after that call, preserving scores earned in Levels 1–4.
+        LevelProgression.ResetCurrentLevelScore();
     }
 
     private IEnumerator DropLureBomb(Vector3 impactPosition, float delay)
@@ -437,8 +507,16 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
             "Level5_External_Truck_Loading_Point",
             decoyTruck.loadingPoint,
             new Vector3(1.4f, 0.48f, 1.15f));
+        // The truck faces local -Z. Its right-hand side is therefore local
+        // +X, which becomes world +Z after the truck's 90-degree placement.
+        // Always enforce this authored point rather than inheriting a stale
+        // loading marker from the travelling decoy.
+        externalLoadingPoint.localPosition = new Vector3(1.80f, 0.48f, 1.15f);
+        externalLoadingPoint.localRotation = Quaternion.identity;
+        externalLoadingPoint.localScale = Vector3.one;
 
         CopyTruckCollider();
+        CreateExternalLoadingZone();
         CacheExternalCargoPresentation();
         SetExternalCargoPresentation(true);
     }
@@ -554,30 +632,88 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         return string.IsNullOrEmpty(path) ? null : externalTruckVisual.Find(path);
     }
 
-    private int TransferForkliftPackagesTo(Transform cargoAnchor)
+    private IEnumerator LoadForkliftOntoExternalTruck()
     {
-        if (forkliftLoad == null || forkliftLoad.loadAnchor == null || cargoAnchor == null)
+        if (forkliftLoad == null || externalTruckRoot == null)
         {
-            return 0;
+            yield break;
         }
 
-        var count = forkliftLoad.loadAnchor.childCount;
-        for (var index = count - 1; index >= 0; index--)
+        var forkliftRoot = forkliftLoad.transform;
+        var forkliftController = forkliftRoot.GetComponent<ForkliftController>();
+        if (forkliftController != null)
         {
-            var package = forkliftLoad.loadAnchor.GetChild(index);
-            package.SetParent(cargoAnchor, false);
-            var column = index % 3;
-            var row = (index / 3) % 2;
-            var layer = index / 6;
-            package.localPosition = new Vector3(
-                (column - 1) * 0.58f,
-                0.18f + layer * 0.38f,
-                (row - 0.5f) * 0.78f);
-            package.localRotation = Quaternion.identity;
-            package.name = $"Level5_External_Load_{index + 1:00}";
+            forkliftController.enabled = false;
         }
 
-        return count;
+        var characterController = forkliftRoot.GetComponent<CharacterController>();
+        if (characterController != null)
+        {
+            characterController.enabled = false;
+        }
+
+        // The cargo anchor is scaled for individual box placement, so the
+        // forklift is parented directly to the truck root to retain its real
+        // dimensions. Its wheels land on the cargo-bed height beneath the
+        // opened tarp.
+        var targetLocalPosition = ExteriorForkliftBedPosition;
+        var targetPosition = externalTruckRoot.TransformPoint(targetLocalPosition);
+        var targetRotation = externalTruckRoot.rotation;
+        var startPosition = forkliftRoot.position;
+        var startRotation = forkliftRoot.rotation;
+        var elapsed = 0f;
+        while (elapsed < ExternalForkliftLoadDuration)
+        {
+            elapsed += Time.deltaTime;
+            var progress = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / ExternalForkliftLoadDuration));
+            forkliftRoot.SetPositionAndRotation(
+                Vector3.Lerp(startPosition, targetPosition, progress),
+                Quaternion.Slerp(startRotation, targetRotation, progress));
+            yield return null;
+        }
+
+        forkliftRoot.SetParent(externalTruckRoot, true);
+        forkliftRoot.localPosition = targetLocalPosition;
+        forkliftRoot.localRotation = Quaternion.identity;
+    }
+
+    private void CreateExternalLoadingZone()
+    {
+        if (externalTruckRoot == null || externalLoadingPoint == null)
+        {
+            return;
+        }
+
+        externalLoadingZone = new GameObject("Level5_External_Truck_Loading_Zone").transform;
+        externalLoadingZone.SetParent(externalTruckRoot, false);
+        externalLoadingZone.localPosition = new Vector3(1.80f, 0.018f, 1.15f);
+        externalLoadingZone.localRotation = Quaternion.identity;
+        externalLoadingZone.gameObject.hideFlags = HideFlags.DontSave;
+
+        if (externalLoadingZoneMaterial == null)
+        {
+            externalLoadingZoneMaterial = CreateRuntimeMaterial(new Color(1f, 0.76f, 0.08f, 1f), 0.15f);
+        }
+
+        const float width = 2.70f;
+        const float length = 3.20f;
+        const float lineThickness = 0.08f;
+        CreateLoadingZoneEdge(new Vector3(-width * 0.5f, 0f, -length * 0.5f), new Vector3(width, lineThickness, lineThickness));
+        CreateLoadingZoneEdge(new Vector3(-width * 0.5f, 0f, length * 0.5f), new Vector3(width, lineThickness, lineThickness));
+        CreateLoadingZoneEdge(new Vector3(-width * 0.5f, 0f, 0f), new Vector3(lineThickness, lineThickness, length));
+        CreateLoadingZoneEdge(new Vector3(width * 0.5f, 0f, 0f), new Vector3(lineThickness, lineThickness, length));
+    }
+
+    private void CreateLoadingZoneEdge(Vector3 localPosition, Vector3 localScale)
+    {
+        var edge = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        edge.name = "Loading_Zone_Edge";
+        edge.hideFlags = HideFlags.DontSave;
+        edge.transform.SetParent(externalLoadingZone, false);
+        edge.transform.localPosition = localPosition;
+        edge.transform.localScale = localScale;
+        AssignMaterial(edge.GetComponent<Renderer>(), externalLoadingZoneMaterial);
+        Destroy(edge.GetComponent<Collider>());
     }
 
     private void CreateExteriorLoadingRoad()
@@ -617,10 +753,12 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
     {
         // Preserve the vertically corrected truck position the player set in
         // Unity rather than guessing a model-specific wheel Y.
-        // This is three metres closer to the gate than the prior parking
-        // point, while remaining north of the main hall and at least one
-        // metre clear of its east wall. It sits on North_Access_Road.
-        return new Vector3(25f, decoyTruck.transform.position.y, 29.75f);
+        // The waiting truck belongs in the long north parking strip, roughly
+        // in the centre of its right-hand half. Keeping it here makes it
+        // accessible from the gate without intersecting the hall wall.
+        // Move farther onto the access road than the parking edge so the
+        // truck's visual body has a reliable gap from the north hall wall.
+        return new Vector3(12f, decoyTruck.transform.position.y, 30.5f);
     }
 
     private static Vector3 WithRoofHeight(Vector3 position, float height)
@@ -634,6 +772,34 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         a.y = 0f;
         b.y = 0f;
         return Vector3.Distance(a, b);
+    }
+
+    private static Vector3 GetNorthAccessRoadEnd(Vector3 roadDirection, Vector3 fallbackStart)
+    {
+        var road = GameObject.Find("North_Access_Road");
+        var renderer = road != null ? road.GetComponent<Renderer>() : null;
+        if (renderer == null)
+        {
+            return fallbackStart + roadDirection.normalized * 48f;
+        }
+
+        // Use the actual rendered road bounds rather than a fixed distance,
+        // so a later manual resize of the road still gives the departing
+        // truck its true end point. Retain a small truck-length margin.
+        var bounds = renderer.bounds;
+        var direction = roadDirection.normalized;
+        var end = fallbackStart;
+        if (Mathf.Abs(direction.x) >= Mathf.Abs(direction.z))
+        {
+            end.x = direction.x < 0f ? bounds.min.x + 3f : bounds.max.x - 3f;
+        }
+        else
+        {
+            end.z = direction.z < 0f ? bounds.min.z + 3f : bounds.max.z - 3f;
+        }
+
+        end.y = fallbackStart.y;
+        return end;
     }
 
     private static string GetRelativePath(Transform root, Transform child)

@@ -23,8 +23,8 @@ public sealed class BombHazardController : MonoBehaviour
     // A strike can clip a wheel, mast or fork tip rather than landing at the
     // transform pivot. Give the entire visible vehicle a modest safety
     // margin so every genuine edge hit costs speed.
-    private const float ForkliftImpactPadding = 0.48f;
-    private const float DirectForkliftHitRadius = 1.35f;
+    private const float ForkliftImpactPadding = 0.65f;
+    private const float DirectForkliftHitRadius = 1.55f;
     private const float BombHitSpeedPenalty = 0.05f;
     private const int SampleRate = 22050;
     // Both hazard cues deliberately stay below the package-catch feedback in
@@ -62,10 +62,13 @@ public sealed class BombHazardController : MonoBehaviour
     private enum TargetKind
     {
         Yard,
+        FixedYard,
         UpperYard,
         Building,
         Exterior,
-        Conveyor
+        Conveyor,
+        LevelFiveBuilding,
+        LevelFiveScenery
     }
 
     private readonly struct BombPlan
@@ -107,6 +110,7 @@ public sealed class BombHazardController : MonoBehaviour
     private Material scorchMaterial;
     private BombPlan[] plans;
     private readonly HashSet<int> startedPlans = new();
+    private int levelFiveBombSequence;
     // Markers, falling bombs, flashes and scorch marks are deliberately
     // runtime-only. Tracking their roots makes it possible to remove every
     // ordinary bomb consequence when a whole campaign has ended, while an
@@ -221,10 +225,11 @@ public sealed class BombHazardController : MonoBehaviour
 
     private void Start()
     {
-        plans = GetPlansForLevel(LevelProgression.CurrentLevel);
+        var level = LevelProgression.CurrentLevel;
+        plans = GetPlansForLevel(level);
         coordinator = Object.FindAnyObjectByType<ConveyorDropCoordinator>();
         forklift = Object.FindAnyObjectByType<ForkliftController>();
-        if (plans == null || plans.Length == 0 || coordinator == null)
+        if (coordinator == null || (level != 5 && (plans == null || plans.Length == 0)))
         {
             enabled = false;
             return;
@@ -233,6 +238,14 @@ public sealed class BombHazardController : MonoBehaviour
         coordinator.PackageArrived += OnPackageArrived;
         CreateMaterials();
         CreateAudio();
+
+        // Level 5 is deliberately a continuous air raid rather than another
+        // package-ordinal script. It creates a new three-second target every
+        // second from the start of the round.
+        if (level == 5)
+        {
+            StartCoroutine(BombardLevelFive());
+        }
     }
 
     private void Update()
@@ -260,12 +273,35 @@ public sealed class BombHazardController : MonoBehaviour
 
     private void OnPackageArrived(int packageOrdinal, float arrivedAt)
     {
+        if (plans == null)
+        {
+            return;
+        }
+
         for (var index = 0; index < plans.Length; index++)
         {
             if (plans[index].PackageOrdinal == packageOrdinal && startedPlans.Add(index))
             {
                 StartCoroutine(DropBomb(plans[index]));
             }
+        }
+    }
+
+    private IEnumerator BombardLevelFive()
+    {
+        // Start at the beginning of the round: the marker lead time still
+        // gives the player three seconds before the first physical impact.
+        while (enabled && coordinator != null &&
+               coordinator.DeliveredPackageCount < coordinator.maximumPackagesPerRound)
+        {
+            // Alternating targets makes exactly half of the impacts strike
+            // roofs while the remainder pepper the rear yard, props and belts.
+            var target = (levelFiveBombSequence & 1) == 0
+                ? TargetKind.LevelFiveBuilding
+                : TargetKind.LevelFiveScenery;
+            StartCoroutine(DropBomb(new BombPlan(0, target, levelFiveBombSequence / 2)));
+            levelFiveBombSequence++;
+            yield return new WaitForSeconds(1f);
         }
     }
 
@@ -317,9 +353,10 @@ public sealed class BombHazardController : MonoBehaviour
         CreateScorchMark(impact);
 
         // Only the real forklift footprint counts; roofs, conveyors and
-        // nearby scenery remain purely visual impacts.
-        if (forklift != null && Mathf.Abs(impact.Position.y - forklift.transform.position.y) <= 1.2f &&
-            IsDirectForkliftImpact(impact.Position))
+        // nearby scenery remain purely visual impacts. A vertical strike may
+        // hit the cab or mast above the transform pivot, so do not reject it
+        // merely because its contact point has a different Y coordinate.
+        if (forklift != null && IsDirectForkliftImpact(impact.Position))
         {
             forklift.ApplyBombSpeedPenalty(BombHitSpeedPenalty);
             ShowSpeedPenaltySign();
@@ -378,7 +415,10 @@ public sealed class BombHazardController : MonoBehaviour
             return new SurfaceImpact(hit.point, hit.normal);
         }
 
-        var fallbackHeight = plan.Target == TargetKind.Building ? 8.2f : GroundHeight;
+        var fallbackHeight = plan.Target == TargetKind.Building ||
+                             plan.Target == TargetKind.LevelFiveBuilding
+            ? 8.2f
+            : GroundHeight;
         return new SurfaceImpact(new Vector3(candidate.x, fallbackHeight, candidate.z), Vector3.up);
     }
 
@@ -387,10 +427,13 @@ public sealed class BombHazardController : MonoBehaviour
         return plan.Target switch
         {
             TargetKind.Yard => GetActiveYardPosition(plan.Variant),
+            TargetKind.FixedYard => GetFixedYardPosition(plan.Variant),
             TargetKind.UpperYard => GetUpperYardPosition(plan.Variant),
             TargetKind.Building => GetBuildingPosition(plan.Variant),
             TargetKind.Exterior => GetExteriorPosition(plan.Variant),
             TargetKind.Conveyor => GetConveyorPosition(plan.Variant),
+            TargetKind.LevelFiveBuilding => GetLevelFiveBuildingPosition(plan.Variant),
+            TargetKind.LevelFiveScenery => GetLevelFiveSceneryPosition(plan.Variant),
             _ => Vector3.zero
         };
     }
@@ -411,6 +454,22 @@ public sealed class BombHazardController : MonoBehaviour
         target.z = Mathf.Clamp(target.z, -10.5f, 7.5f);
         target.y = GroundHeight;
         return target;
+    }
+
+    private static Vector3 GetFixedYardPosition(int variant)
+    {
+        // Fixed, mutually different points keep the Level-3 six-bomb pattern
+        // predictable without repeatedly placing a target under the forklift.
+        var points = new[]
+        {
+            new Vector3(-5.4f, GroundHeight, -7.8f),
+            new Vector3(4.6f, GroundHeight, -4.8f),
+            new Vector3(-2.2f, GroundHeight, 2.4f),
+            new Vector3(5.2f, GroundHeight, 4.6f),
+            new Vector3(-5.0f, GroundHeight, -1.4f),
+            new Vector3(1.4f, GroundHeight, -8.4f),
+        };
+        return points[Mathf.Abs(variant) % points.Length];
     }
 
     private static Vector3 GetUpperYardPosition(int variant)
@@ -455,6 +514,52 @@ public sealed class BombHazardController : MonoBehaviour
             new Vector3(-10.2f, GroundHeight, 4.8f), new Vector3(10.2f, GroundHeight, 4.8f),
         };
         return points[Mathf.Abs(variant) % points.Length];
+    }
+
+    private static Vector3 GetLevelFiveBuildingPosition(int sequence)
+    {
+        // A 12 x 4 roof grid, with a tiny cycle offset after the first pass,
+        // provides a large set of visibly distinct building impacts.
+        const int columns = 12;
+        const int rows = 4;
+        var safeSequence = Mathf.Max(0, sequence);
+        var gridIndex = safeSequence % (columns * rows);
+        var pass = safeSequence / (columns * rows);
+        var column = gridIndex % columns;
+        var row = gridIndex / columns;
+        var x = Mathf.Lerp(-17.6f, 17.6f, column / (float)(columns - 1));
+        var z = 16.2f + row * 2.35f;
+        x += (pass % 5 - 2) * 0.11f;
+        z += (pass / 5 % 5 - 2) * 0.09f;
+        return new Vector3(x, 0f, z);
+    }
+
+    private static Vector3 GetLevelFiveSceneryPosition(int sequence)
+    {
+        // The other half of the Level-5 barrage deliberately uses the rear
+        // yard, exterior concrete, scenery and conveyor vicinity instead of
+        // repeatedly targeting one central forklift location.
+        var points = new[]
+        {
+            new Vector3(-24.0f, GroundHeight, 20.0f),
+            new Vector3(-22.5f, GroundHeight, 8.4f),
+            new Vector3(-20.8f, GroundHeight, -4.6f),
+            new Vector3(-13.4f, GroundHeight, 26.8f),
+            new Vector3(-6.4f, GroundHeight, 27.4f),
+            new Vector3(1.8f, GroundHeight, 27.2f),
+            new Vector3(9.6f, GroundHeight, 26.6f),
+            new Vector3(18.4f, GroundHeight, 26.1f),
+            new Vector3(24.0f, GroundHeight, 20.0f),
+            new Vector3(22.3f, GroundHeight, 7.6f),
+            new Vector3(20.9f, GroundHeight, -5.2f),
+            new Vector3(13.2f, GroundHeight, 27.8f),
+        };
+        var safeSequence = Mathf.Max(0, sequence);
+        var point = points[safeSequence % points.Length];
+        var pass = safeSequence / points.Length;
+        point.x += (pass % 5 - 2) * 0.31f;
+        point.z += (pass / 5 % 5 - 2) * 0.27f;
+        return point;
     }
 
     private GameObject CreateTargetMarker(SurfaceImpact impact)
@@ -682,10 +787,9 @@ public sealed class BombHazardController : MonoBehaviour
             hideFlags = HideFlags.DontSave
         };
         speedPenaltySign.transform.SetParent(forklift.transform, false);
-        // Use the exact same reference offset as the green speed bonus. Its
-        // world position is kept on the camera-facing side below, so either
-        // response remains readable beside the forklift.
-        speedPenaltySign.transform.localPosition = new Vector3(2.05f, 2.35f, -0.25f);
+        // Keep the red warning slightly farther to the right than the green
+        // bonus, so it remains readable beside rather than over the forklift.
+        speedPenaltySign.transform.localPosition = new Vector3(2.65f, 2.35f, -0.25f);
 
         var text = speedPenaltySign.AddComponent<TextMesh>();
         text.text = "Speed -5";
@@ -750,7 +854,7 @@ public sealed class BombHazardController : MonoBehaviour
         towardCamera.y = 0f;
         if (towardCamera.sqrMagnitude > 0.0001f) towardCamera.Normalize();
         speedPenaltySign.transform.position = forklift.transform.position +
-                                              side * 2.05f + Vector3.up * 2.35f +
+                                              side * 2.65f + Vector3.up * 2.35f +
                                               towardCamera * 0.15f;
     }
 
@@ -774,47 +878,36 @@ public sealed class BombHazardController : MonoBehaviour
     {
         return level switch
         {
-            // All three early hazards land in the playable courtyard.
+            // Six impacts arrive exactly on every fifth package. The three
+            // fixed-yard targets and three roof targets are all different.
             3 => new[]
             {
-                new BombPlan(5, TargetKind.Yard, 0),
-                new BombPlan(17, TargetKind.Yard, 1),
-                new BombPlan(25, TargetKind.Yard, 2),
+                new BombPlan(5, TargetKind.FixedYard, 0),
+                new BombPlan(10, TargetKind.Building, 0),
+                new BombPlan(15, TargetKind.FixedYard, 1),
+                new BombPlan(20, TargetKind.Building, 1),
+                new BombPlan(25, TargetKind.FixedYard, 2),
+                new BombPlan(30, TargetKind.Building, 2),
             },
-            // Exactly two of the five Level-4 impacts hit halls.
+            // Ten naturally spread strikes: approximately every third
+            // delivery, using roofs, outer yard, props and conveyors as well
+            // as the main courtyard.
             4 => new[]
             {
-                new BombPlan(5, TargetKind.Yard, 0),
-                new BombPlan(10, TargetKind.Building, 0),
-                new BombPlan(15, TargetKind.Yard, 1),
-                new BombPlan(20, TargetKind.Building, 1),
-                new BombPlan(25, TargetKind.Yard, 2),
+                new BombPlan(3, TargetKind.FixedYard, 3),
+                new BombPlan(6, TargetKind.Building, 3),
+                new BombPlan(9, TargetKind.Exterior, 0),
+                new BombPlan(12, TargetKind.FixedYard, 4),
+                new BombPlan(15, TargetKind.Building, 4),
+                new BombPlan(18, TargetKind.UpperYard, 0),
+                new BombPlan(21, TargetKind.FixedYard, 5),
+                new BombPlan(24, TargetKind.Building, 5),
+                new BombPlan(27, TargetKind.Exterior, 1),
+                new BombPlan(30, TargetKind.Conveyor, 0),
             },
-            // Three in the forklift area, five in the upper yard and twelve
-            // harmless visual impacts on roofs, exterior concrete or belts.
-            5 => new[]
-            {
-                new BombPlan(2, TargetKind.Building, 0),
-                new BombPlan(3, TargetKind.Exterior, 0),
-                new BombPlan(5, TargetKind.Yard, 0),
-                new BombPlan(6, TargetKind.Conveyor, 0),
-                new BombPlan(8, TargetKind.UpperYard, 0),
-                new BombPlan(9, TargetKind.Building, 1),
-                new BombPlan(11, TargetKind.Exterior, 1),
-                new BombPlan(12, TargetKind.Conveyor, 1),
-                new BombPlan(14, TargetKind.UpperYard, 1),
-                new BombPlan(15, TargetKind.Building, 2),
-                new BombPlan(17, TargetKind.Yard, 1),
-                new BombPlan(18, TargetKind.Exterior, 2),
-                new BombPlan(20, TargetKind.Conveyor, 2),
-                new BombPlan(21, TargetKind.UpperYard, 2),
-                new BombPlan(23, TargetKind.Building, 3),
-                new BombPlan(24, TargetKind.Exterior, 3),
-                new BombPlan(26, TargetKind.UpperYard, 3),
-                new BombPlan(27, TargetKind.Conveyor, 3),
-                new BombPlan(28, TargetKind.Yard, 2),
-                new BombPlan(29, TargetKind.UpperYard, 4),
-            },
+            // Level 5 uses BombardLevelFive: a target is created each second
+            // until the final package arrives, alternating roof and scenery.
+            5 => null,
             _ => null
         };
     }

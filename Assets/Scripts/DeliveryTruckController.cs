@@ -797,9 +797,7 @@ public sealed class DeliveryTruckController : MonoBehaviour
         LoadedPackageCount = Mathf.Max(0, loadedPackageCount);
         levelOutcomeShown = true;
         state = State.Finished;
-        outcomeOverlay?.ShowResult(
-            LoadedPackageCount >= LevelProgression.RequiredLoadedPackages,
-            LoadedPackageCount);
+        outcomeOverlay?.ShowFinalCompletionScoreEntry(LoadedPackageCount);
     }
 
     /// <summary>

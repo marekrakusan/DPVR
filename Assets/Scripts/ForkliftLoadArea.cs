@@ -266,9 +266,29 @@ public sealed class ForkliftLoadArea : MonoBehaviour
 
     private bool Covers(Vector3 dischargePoint)
     {
+        // First use the authored anchor footprint. This is the precise area
+        // shown by the fork-load gizmo in the scene.
         var localPoint = loadAnchor.InverseTransformPoint(dischargePoint);
-        return Mathf.Abs(localPoint.x) <= captureWidth * 0.5f &&
-               Mathf.Abs(localPoint.z) <= captureLength * 0.5f;
+        if (Mathf.Abs(localPoint.x) <= captureWidth * 0.5f &&
+            Mathf.Abs(localPoint.z) <= captureLength * 0.5f)
+        {
+            return true;
+        }
+
+        // The imported forklift has long tines and the scene's load anchor
+        // is intentionally stretched along them. A strict local-anchor test
+        // was therefore too easy to miss by a few centimetres when the player
+        // placed the visibly covered fork tips under a yellow drop area.
+        // Keep the fallback in controller-local space so it rotates with the
+        // forklift, and extend only the actual fork footprint—not the cabin.
+        var rootPoint = transform.InverseTransformPoint(dischargePoint);
+        var anchorInRootSpace = transform.InverseTransformPoint(loadAnchor.position);
+        var anchorScale = loadAnchor.lossyScale;
+        var halfWidth = Mathf.Max(captureWidth * Mathf.Abs(anchorScale.x) * 0.5f, 0.80f) + 0.30f;
+        var halfLength = Mathf.Max(captureLength * Mathf.Abs(anchorScale.z) * 0.5f, 1.15f) + 0.55f;
+
+        return Mathf.Abs(rootPoint.x - anchorInRootSpace.x) <= halfWidth &&
+               Mathf.Abs(rootPoint.z - anchorInRootSpace.z) <= halfLength;
     }
 
     private Vector3 GetSlotPosition(int slot)

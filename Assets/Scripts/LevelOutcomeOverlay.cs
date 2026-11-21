@@ -29,7 +29,9 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
         FinalRestart,
         GameOver,
         GameOverNoScore,
-        ScoreEntry
+        ScoreEntry,
+        FinalScoreEntry,
+        FinalCompletedNoScore
     }
 
     private OutcomeState state;
@@ -68,6 +70,25 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
         stateStartedAt = Time.time;
     }
 
+    /// <summary>
+    /// Finishes the campaign through the Level-5 exterior truck. Unlike the
+    /// ordinary final result, this immediately opens the score form (when
+    /// the result qualifies), while the loaded truck is still visibly driving
+    /// away on the exterior road.
+    /// </summary>
+    public void ShowFinalCompletionScoreEntry(int score)
+    {
+        roundScore = Mathf.Max(0, score);
+        LevelProgression.RecordRoundScore(roundScore);
+        LevelProgression.ClearFailedAttemptsForCurrentLevel();
+        state = LevelProgression.IsCampaignScoreInTopTen()
+            ? OutcomeState.FinalScoreEntry
+            : OutcomeState.FinalCompletedNoScore;
+        stateStartedAt = Time.time;
+        IsEnteringScore = state == OutcomeState.FinalScoreEntry;
+        scoreFieldFocused = false;
+    }
+
     private void Update()
     {
         // A pause menu owns Space while it is open, so a paused result cannot
@@ -85,7 +106,7 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
             scoreFieldFocused = false;
         }
 
-        if (state == OutcomeState.ScoreEntry && Keyboard.current != null &&
+        if ((state == OutcomeState.ScoreEntry || state == OutcomeState.FinalScoreEntry) && Keyboard.current != null &&
             (Keyboard.current.enterKey.wasPressedThisFrame || Keyboard.current.numpadEnterKey.wasPressedThisFrame))
         {
             SaveScoreAndShowBestScores();
@@ -216,8 +237,12 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
                 GUI.Label(headlineRect, gameOverLabel, headlineStyle);
                 break;
             case OutcomeState.ScoreEntry:
+            case OutcomeState.FinalScoreEntry:
             {
-                GUI.Label(headlineRect, gameOverLabel, headlineStyle);
+                GUI.Label(
+                    headlineRect,
+                    state == OutcomeState.FinalScoreEntry ? completedLabel : gameOverLabel,
+                    headlineStyle);
                 var prompt = new GUIStyle(restartStyle) { fontSize = Mathf.Max(24, restartStyle.fontSize + 2), fontStyle = FontStyle.Bold };
                 var nameStyle = new GUIStyle(GUI.skin.textField) { alignment = TextAnchor.MiddleCenter, fontSize = Mathf.Max(26, restartStyle.fontSize + 5), fontStyle = FontStyle.Bold, padding = new RectOffset(10, 10, 8, 8) };
                 GUI.Label(new Rect(centreX - width * 0.5f, headlineRect.y + 70f, width, 40f), $"Score: {LevelProgression.CampaignScore}   Name (max. 8)", prompt);
@@ -231,6 +256,14 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
                 if (GUI.Button(new Rect(centreX - 135f, headlineRect.y + 184f, 270f, 50f), saveScoreLabel, buttonStyle)) SaveScoreAndShowBestScores();
                 break;
             }
+            case OutcomeState.FinalCompletedNoScore:
+                GUI.Label(headlineRect, completedLabel, headlineStyle);
+                if (GUI.Button(actionRect, "MAIN MENU", buttonStyle))
+                {
+                    LevelProgression.ReturnToMainMenu();
+                    SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
+                }
+                break;
             case OutcomeState.GameOverNoScore:
                 GUI.Label(headlineRect, gameOverLabel, headlineStyle);
                 if (GUI.Button(actionRect, "MAIN MENU", buttonStyle))

@@ -1,3 +1,5 @@
+using System.Collections;
+using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
@@ -10,6 +12,11 @@ public sealed class PenguinEncounterController : MonoBehaviour
 {
     private const int FirstPenguinLevel = 2;
     private const float PerLevelTimingMultiplier = 0.8f;
+    // Level five uses four independent bonus encounters. Unlike the primary
+    // encounter in earlier levels, these do not reserve a conveyor pause.
+    private static readonly int[] LevelFiveBonusPenguinPackages = { 5, 10, 15, 20 };
+    private const float ExtraPenguinDescentDuration = 5f;
+    private const float ExtraPenguinGroundDuration = 0.85f;
 
     private enum State
     {
@@ -107,8 +114,21 @@ public sealed class PenguinEncounterController : MonoBehaviour
     private bool escapeRunFinishesEncounter;
     private bool triggerPackageArrivalObserved;
     private ConveyorDropCoordinator arrivalEventCoordinator;
+    // The two supplementary Level-5 penguins are independent encounters.
+    // They do not reserve belt pauses, but can be rescued for extra speed.
+    private readonly HashSet<int> spawnedLevelFiveBonusPenguins = new();
+    private readonly List<GameObject> levelFiveBonusPenguins = new();
+    private readonly List<GameObject> levelFiveBonusTargets = new();
 
-    private bool IsEncounterEnabledForCurrentLevel => LevelProgression.CurrentLevel >= FirstPenguinLevel;
+    // This component must remain enabled in Level 5 so it can subscribe to
+    // package arrivals and create the four independent bonus penguins.
+    private bool IsEncounterEnabledForCurrentLevel =>
+        LevelProgression.CurrentLevel >= FirstPenguinLevel;
+
+    // Only the original encounter reserves a conveyor pause. Level 5 uses
+    // bonus penguins exclusively, so it must never enter this state machine.
+    private bool IsPrimaryEncounterEnabledForCurrentLevel =>
+        IsEncounterEnabledForCurrentLevel && LevelProgression.CurrentLevel != 5;
 
     // Level 2 is the baseline for the new encounter. Every later level
     // shortens both the touchdown delay and the following quiet interval by
@@ -163,8 +183,13 @@ public sealed class PenguinEncounterController : MonoBehaviour
         if (!IsEncounterEnabledForCurrentLevel) return;
 
         ResolveReferences();
-        ConfigurePenguinLandingPause();
         UpdateSpeedBonusSign();
+        if (!IsPrimaryEncounterEnabledForCurrentLevel)
+        {
+            return;
+        }
+
+        ConfigurePenguinLandingPause();
         switch (state)
         {
             case State.Waiting:
@@ -187,6 +212,16 @@ public sealed class PenguinEncounterController : MonoBehaviour
         DestroyRuntime(targetMarker);
         DestroyRuntime(warningSign);
         DestroyRuntime(speedBonusSign);
+        foreach (var extraPenguin in levelFiveBonusPenguins)
+        {
+            DestroyRuntime(extraPenguin);
+        }
+        levelFiveBonusPenguins.Clear();
+        foreach (var target in levelFiveBonusTargets)
+        {
+            DestroyRuntime(target);
+        }
+        levelFiveBonusTargets.Clear();
         if (escapeFootPivot != null)
         {
             DestroyRuntime(escapeFootPivot.gameObject);
@@ -642,17 +677,22 @@ public sealed class PenguinEncounterController : MonoBehaviour
 
     private void UpdateTargetMarker()
     {
-        if (targetMarker == null) return;
+        UpdateTargetMarker(targetMarker);
+    }
+
+    private static void UpdateTargetMarker(GameObject marker)
+    {
+        if (marker == null) return;
 
         var pulse = 1.04f + 0.14f * Mathf.Sin(Time.time * 3.6f);
-        targetMarker.transform.localScale = new Vector3(pulse, 1f, pulse);
+        marker.transform.localScale = new Vector3(pulse, 1f, pulse);
         var visible = Mathf.Repeat(Time.time * 1.2f, 1f) < 0.64f;
-        foreach (var renderer in targetMarker.GetComponentsInChildren<Renderer>(true)) renderer.enabled = visible;
+        foreach (var renderer in marker.GetComponentsInChildren<Renderer>(true)) renderer.enabled = visible;
     }
 
     private void ConfigurePenguinLandingPause()
     {
-        if (!IsEncounterEnabledForCurrentLevel || penguinPauseConfigured || coordinator == null) return;
+        if (!IsPrimaryEncounterEnabledForCurrentLevel || penguinPauseConfigured || coordinator == null) return;
 
         coordinator.ConfigurePenguinLandingPause(
             triggerDeliveredPackageCount,
@@ -687,6 +727,15 @@ public sealed class PenguinEncounterController : MonoBehaviour
 
     private void OnPackageArrived(int packageOrdinal, float arrivedAt)
     {
+        TryStartLevelFiveBonusPenguin(packageOrdinal);
+
+        // Level-five penguins are intentionally independent bonuses; they
+        // must not run the normal landing-pause planner.
+        if (LevelProgression.CurrentLevel == 5)
+        {
+            return;
+        }
+
         if (packageOrdinal != triggerDeliveredPackageCount || triggerPackageArrivalObserved)
         {
             return;
@@ -712,6 +761,291 @@ public sealed class PenguinEncounterController : MonoBehaviour
             case State.Descending:
                 break;
         }
+    }
+
+    private void TryStartLevelFiveBonusPenguin(int packageOrdinal)
+    {
+        if (LevelProgression.CurrentLevel != 5 ||
+            System.Array.IndexOf(LevelFiveBonusPenguinPackages, packageOrdinal) < 0 ||
+            spawnedLevelFiveBonusPenguins.Contains(packageOrdinal) ||
+            penguinPrefab == null)
+        {
+            return;
+        }
+
+        var position = FindLevelFiveBonusLandingPosition();
+        if (!position.HasValue)
+        {
+            return;
+        }
+
+        spawnedLevelFiveBonusPenguins.Add(packageOrdinal);
+        StartCoroutine(DropLevelFiveBonusPenguin(position.Value, packageOrdinal));
+    }
+
+    private IEnumerator DropLevelFiveBonusPenguin(Vector3 groundPosition, int packageOrdinal)
+    {
+        var extraPenguin = Instantiate(penguinPrefab);
+        if (extraPenguin == null)
+        {
+            yield break;
+        }
+
+        extraPenguin.name = $"Level5_Bonus_Penguin_{packageOrdinal:00}";
+        extraPenguin.hideFlags = HideFlags.DontSave;
+        extraPenguin.transform.localScale *= visualScaleMultiplier;
+        foreach (var collider in extraPenguin.GetComponentsInChildren<Collider>(true))
+        {
+            collider.enabled = false;
+        }
+
+        SetParachuteVisible(extraPenguin.transform, true);
+        var baseRotation = extraPenguin.transform.rotation;
+        var groundedPosition = GetGroundedRootPosition(extraPenguin.transform, groundPosition);
+        var startPosition = groundedPosition + Vector3.up * parachuteStartHeight;
+        var target = CreateTargetMarker(groundPosition);
+        levelFiveBonusTargets.Add(target);
+        extraPenguin.transform.position = startPosition;
+        levelFiveBonusPenguins.Add(extraPenguin);
+
+        var elapsed = 0f;
+        while (elapsed < ExtraPenguinDescentDuration && extraPenguin != null)
+        {
+            elapsed += Time.deltaTime;
+            var progress = Mathf.Clamp01(elapsed / ExtraPenguinDescentDuration);
+            var position = Vector3.Lerp(startPosition, groundedPosition, Mathf.SmoothStep(0f, 1f, progress));
+            var sway = Mathf.Sin(elapsed * parachuteSwayFrequency + packageOrdinal) *
+                       parachuteSwayAmplitude * Mathf.Sin(progress * Mathf.PI);
+            extraPenguin.transform.position = position + GetCameraRight() * sway;
+            FaceExtraPenguinToCamera(extraPenguin.transform, baseRotation);
+            UpdateTargetMarker(target);
+            yield return null;
+        }
+
+        if (extraPenguin == null)
+        {
+            yield break;
+        }
+
+        extraPenguin.transform.position = groundedPosition;
+        SetParachuteVisible(extraPenguin.transform, false);
+        KeepRootAboveGround(extraPenguin.transform, groundPosition.y);
+        DestroyLevelFiveBonusTarget(target);
+
+        var groundedElapsed = 0f;
+        while (groundedElapsed < ExtraPenguinGroundDuration && extraPenguin != null)
+        {
+            if (TouchesForklift(extraPenguin.transform))
+            {
+                yield return StartCoroutine(BoardLevelFiveBonusPenguin(extraPenguin, baseRotation, packageOrdinal));
+                yield break;
+            }
+
+            groundedElapsed += Time.deltaTime;
+            KeepRootAboveGround(extraPenguin.transform, groundPosition.y);
+            yield return null;
+        }
+
+        levelFiveBonusPenguins.Remove(extraPenguin);
+        yield return StartCoroutine(EscapeLevelFiveBonusPenguin(extraPenguin, groundedPosition, baseRotation));
+    }
+
+    private Vector3? FindLevelFiveBonusLandingPosition()
+    {
+        if (landingPoints == null || landingPoints.Length == 0)
+        {
+            return null;
+        }
+
+        var start = Random.Range(0, landingPoints.Length);
+        for (var offset = 0; offset < landingPoints.Length; offset++)
+        {
+            var candidate = landingPoints[(start + offset) % landingPoints.Length];
+            if (candidate == null)
+            {
+                continue;
+            }
+
+            // Avoid landing directly on top of the active main penguin while
+            // keeping the supplementary drops genuinely random in the yard.
+            var delta = candidate.position - landingPosition;
+            delta.y = 0f;
+            if (penguin != null && delta.sqrMagnitude < 3.5f * 3.5f)
+            {
+                continue;
+            }
+
+            return candidate.position;
+        }
+
+        return landingPoints[start] != null ? landingPoints[start].position : null;
+    }
+
+    private void FaceExtraPenguinToCamera(Transform extraPenguin, Quaternion baseRotation)
+    {
+        var camera = GetGameplayCamera();
+        if (extraPenguin == null || camera == null)
+        {
+            return;
+        }
+
+        var toCamera = camera.transform.position - extraPenguin.position;
+        toCamera.y = 0f;
+        if (toCamera.sqrMagnitude < 0.0001f)
+        {
+            toCamera = -camera.transform.forward;
+            toCamera.y = 0f;
+        }
+
+        // The beak points along the model's converted local +Z axis. Aim the
+        // root at the camera so the viewer sees the face, not the back.
+        extraPenguin.rotation = Quaternion.LookRotation(toCamera.normalized, Vector3.up) * baseRotation;
+    }
+
+    private IEnumerator BoardLevelFiveBonusPenguin(GameObject bonusPenguin, Quaternion baseRotation, int packageOrdinal)
+    {
+        if (bonusPenguin == null || forklift == null)
+        {
+            yield break;
+        }
+
+        var seat = driverSeatAnchor != null ? driverSeatAnchor : forklift.transform;
+        var startPosition = bonusPenguin.transform.position;
+        var targetPosition = seat.position + seat.right * ((packageOrdinal & 1) == 0 ? 0.18f : -0.18f) + Vector3.up * 0.08f;
+        var startRotation = bonusPenguin.transform.rotation;
+        var targetRotation = GetSeatedPenguinRotation(seat);
+        var elapsed = 0f;
+        while (elapsed < boardingDuration && bonusPenguin != null)
+        {
+            elapsed += Time.deltaTime;
+            var progress = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / boardingDuration));
+            var position = Vector3.Lerp(startPosition, targetPosition, progress);
+            position.y += Mathf.Sin(progress * Mathf.PI) * 0.55f;
+            bonusPenguin.transform.SetPositionAndRotation(
+                position,
+                Quaternion.Slerp(startRotation, targetRotation, progress));
+            yield return null;
+        }
+
+        if (bonusPenguin == null)
+        {
+            yield break;
+        }
+
+        bonusPenguin.transform.SetParent(seat, true);
+        bonusPenguin.transform.localPosition = new Vector3((packageOrdinal & 1) == 0 ? 0.18f : -0.18f, 0.08f, 0f);
+        bonusPenguin.transform.localRotation = Quaternion.Euler(0f, 180f, 0f) * baseRotation;
+        levelFiveBonusPenguins.Remove(bonusPenguin);
+        forklift.AddPenguinSpeedBonus(forkliftSpeedBonusMultiplier);
+        ShowSpeedBonusSign();
+    }
+
+    private IEnumerator EscapeLevelFiveBonusPenguin(GameObject bonusPenguin, Vector3 groundedPosition, Quaternion baseRotation)
+    {
+        if (bonusPenguin == null)
+        {
+            yield break;
+        }
+
+        // Mirror the normal penguin's route: a grounded run toward the
+        // opposite conveyor, a visible crouch and leap, then parachute flight
+        // out through the side of the yard.
+        var side = Mathf.Sign(groundedPosition.x);
+        if (Mathf.Abs(side) < 0.01f) side = 1f;
+        var runDestination = new Vector3(-side * 8f, groundedPosition.y, groundedPosition.z);
+        var runPosition = bonusPenguin.transform.position;
+        var runScale = bonusPenguin.transform.localScale;
+        while (bonusPenguin != null && HorizontalDistanceSquared(runPosition, runDestination) > escapeArrivalTolerance * escapeArrivalTolerance)
+        {
+            var direction = runDestination - runPosition;
+            direction.y = 0f;
+            runPosition = Vector3.MoveTowards(runPosition, runDestination, escapeSpeed * Time.deltaTime);
+            bonusPenguin.transform.position = runPosition;
+            var sway = Mathf.Sin(Time.time * escapeSwayFrequency) * escapeSwayAngleDegrees;
+            bonusPenguin.transform.rotation = Quaternion.AngleAxis(sway, Vector3.right) *
+                                              Quaternion.LookRotation(direction.normalized, Vector3.up) * baseRotation;
+            KeepRootAboveGround(bonusPenguin.transform, groundedPosition.y);
+            yield return null;
+        }
+
+        if (bonusPenguin == null)
+        {
+            yield break;
+        }
+
+        var crouchElapsed = 0f;
+        while (crouchElapsed < escapeCrouchDuration && bonusPenguin != null)
+        {
+            crouchElapsed += Time.deltaTime;
+            var crouch = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(crouchElapsed / escapeCrouchDuration));
+            bonusPenguin.transform.localScale = new Vector3(runScale.x, runScale.y * Mathf.Lerp(1f, escapeCrouchScaleY, crouch), runScale.z);
+            KeepRootAboveGround(bonusPenguin.transform, groundedPosition.y);
+            yield return null;
+        }
+
+        if (bonusPenguin == null)
+        {
+            yield break;
+        }
+
+        bonusPenguin.transform.localScale = runScale;
+        var jumpStart = bonusPenguin.transform.position;
+        var escapeDirection = new Vector3(-side, 0f, 0.20f).normalized;
+        var jumpApex = new Vector3(
+            jumpStart.x + escapeDirection.x * 3.2f,
+            Mathf.Max(jumpStart.y + 2.4f, FindHighestHallRoofY() + 2.0f),
+            jumpStart.z + escapeDirection.z * 3.2f);
+        yield return StartCoroutine(MoveBonusPenguin(bonusPenguin, jumpStart, jumpApex, escapeJumpDuration, baseRotation, escapeDirection));
+
+        if (bonusPenguin == null)
+        {
+            yield break;
+        }
+
+        SetParachuteVisible(bonusPenguin.transform, true);
+        var grass = GameObject.Find("Exterior_Grass_Ground");
+        var edgeX = -side * 98f;
+        if (grass != null && TryGetActiveRendererBounds(grass.transform, out var grassBounds))
+        {
+            edgeX = side > 0f ? grassBounds.min.x + 1.5f : grassBounds.max.x - 1.5f;
+        }
+
+        var glideDestination = new Vector3(edgeX, groundedPosition.y + 0.5f, jumpApex.z + 4.2f);
+        yield return StartCoroutine(MoveBonusPenguin(bonusPenguin, jumpApex, glideDestination, escapeGlideDuration, baseRotation, escapeDirection));
+        if (bonusPenguin != null)
+        {
+            DestroyRuntime(bonusPenguin);
+        }
+    }
+
+    private IEnumerator MoveBonusPenguin(
+        GameObject bonusPenguin,
+        Vector3 start,
+        Vector3 destination,
+        float duration,
+        Quaternion baseRotation,
+        Vector3 facing)
+    {
+        var elapsed = 0f;
+        while (elapsed < duration && bonusPenguin != null)
+        {
+            elapsed += Time.deltaTime;
+            var progress = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / Mathf.Max(0.01f, duration)));
+            bonusPenguin.transform.position = Vector3.Lerp(start, destination, progress);
+            bonusPenguin.transform.rotation = Quaternion.LookRotation(facing, Vector3.up) * baseRotation;
+            yield return null;
+        }
+    }
+
+    private void DestroyLevelFiveBonusTarget(GameObject target)
+    {
+        if (target == null)
+        {
+            return;
+        }
+
+        levelFiveBonusTargets.Remove(target);
+        DestroyRuntime(target);
     }
 
     private Quaternion GetSeatedPenguinRotation(Transform seat)
@@ -810,7 +1144,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
         // but its visible beak is opposite the FBX forward axis. Reverse the
         // camera vector so the penguin descends face-first toward the main
         // camera rather than showing its back.
-        FacePenguinAlong(-toCamera);
+        FacePenguinAlong(toCamera);
     }
 
     private void FacePenguinAlong(Vector3 direction)
@@ -845,23 +1179,33 @@ public sealed class PenguinEncounterController : MonoBehaviour
 
     private Vector3 GetGroundedRootPosition(Vector3 groundPosition)
     {
+        return GetGroundedRootPosition(penguin != null ? penguin.transform : null, groundPosition);
+    }
+
+    private Vector3 GetGroundedRootPosition(Transform root, Vector3 groundPosition)
+    {
         var groundedPosition = groundPosition;
-        if (!TryGetActiveRendererBounds(penguin.transform, out var bounds))
+        if (root == null || !TryGetActiveRendererBounds(root, out var bounds))
         {
             groundedPosition.y += groundClearance;
             return groundedPosition;
         }
 
-        var rootToLowestVisiblePoint = bounds.min.y - penguin.transform.position.y;
+        var rootToLowestVisiblePoint = bounds.min.y - root.position.y;
         groundedPosition.y = groundPosition.y + groundClearance - rootToLowestVisiblePoint;
         return groundedPosition;
     }
 
     private void KeepPenguinAboveGround(float groundY)
     {
-        if (penguin == null || !TryGetActiveRendererBounds(penguin.transform, out var bounds)) return;
+        KeepRootAboveGround(penguin != null ? penguin.transform : null, groundY);
+    }
+
+    private void KeepRootAboveGround(Transform root, float groundY)
+    {
+        if (root == null || !TryGetActiveRendererBounds(root, out var bounds)) return;
         var correction = groundY + groundClearance - bounds.min.y;
-        if (correction > 0f) penguin.transform.position += Vector3.up * correction;
+        if (correction > 0f) root.position += Vector3.up * correction;
     }
 
     private Vector3 FindOppositeConveyorPosition(Vector3 from)
@@ -1020,12 +1364,17 @@ public sealed class PenguinEncounterController : MonoBehaviour
 
     private bool TouchesForklift()
     {
-        if (forklift == null || penguin == null) return false;
+        return penguin != null && TouchesForklift(penguin.transform);
+    }
+
+    private bool TouchesForklift(Transform penguinTransform)
+    {
+        if (forklift == null || penguinTransform == null) return false;
         if (forkliftLoadArea != null && forkliftLoadArea.loadAnchor != null)
         {
             // The load anchor is centred directly over the two tines, so this
             // gives the visible forks their own reliable capture footprint.
-            var localPoint = forkliftLoadArea.loadAnchor.InverseTransformPoint(penguin.transform.position);
+            var localPoint = forkliftLoadArea.loadAnchor.InverseTransformPoint(penguinTransform.position);
             var forkWidth = forkliftLoadArea.captureWidth * 0.5f + forkliftHitDistance * 0.35f;
             var forkLength = forkliftLoadArea.captureLength * 0.5f + forkliftHitDistance * 0.45f;
             if (Mathf.Abs(localPoint.x) <= forkWidth && Mathf.Abs(localPoint.z) <= forkLength) return true;
@@ -1034,7 +1383,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
         foreach (var collider in forklift.GetComponentsInChildren<Collider>(true))
         {
             if (!collider.enabled || !collider.gameObject.activeInHierarchy) continue;
-            if (IsWithinHorizontalDistance(collider.ClosestPoint(penguin.transform.position), penguin.transform.position, forkliftHitDistance)) return true;
+            if (IsWithinHorizontalDistance(collider.ClosestPoint(penguinTransform.position), penguinTransform.position, forkliftHitDistance)) return true;
         }
 
         // Accept contact with either the vehicle body or its forward fork
@@ -1042,8 +1391,8 @@ public sealed class PenguinEncounterController : MonoBehaviour
         // front points along local -Z.
         var bodyCentre = forklift.transform.position;
         var forkCentre = bodyCentre - forklift.transform.forward * 1.15f;
-        return IsWithinHorizontalDistance(bodyCentre, penguin.transform.position, forkliftHitDistance) ||
-               IsWithinHorizontalDistance(forkCentre, penguin.transform.position, forkliftHitDistance);
+        return IsWithinHorizontalDistance(bodyCentre, penguinTransform.position, forkliftHitDistance) ||
+               IsWithinHorizontalDistance(forkCentre, penguinTransform.position, forkliftHitDistance);
     }
 
     private void ResolveReferences()

@@ -176,6 +176,16 @@ public static class LevelProgression
         }
     }
 
+    /// <summary>
+    /// Used by the Level-5 decoy-truck failure: it clears only the current
+    /// level's result, without changing points earned in earlier levels.
+    /// </summary>
+    public static void ResetCurrentLevelScore()
+    {
+        bestRoundScores[currentLevel] = 0;
+        bestRoundTiers[currentLevel] = 0;
+    }
+
     public static bool RegisterFailedAttempt()
     {
         remainingLives = Mathf.Max(0, remainingLives - 1);

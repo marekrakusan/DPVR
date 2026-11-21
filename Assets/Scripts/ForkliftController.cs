@@ -93,6 +93,18 @@ public sealed class ForkliftController : MonoBehaviour
     }
 
     /// <summary>
+    /// Each supplementary Level-5 penguin contributes its own driving bonus.
+    /// A ceiling keeps three rescued penguins responsive without making the
+    /// forklift uncontrollable.
+    /// </summary>
+    public void AddPenguinSpeedBonus(float multiplier)
+    {
+        penguinSpeedMultiplier = Mathf.Min(
+            1.50f,
+            penguinSpeedMultiplier * Mathf.Max(1f, multiplier));
+    }
+
+    /// <summary>
     /// Applies one direct bomb-hit penalty. It resets naturally with the next
     /// level scene, so the penalty never leaks into later rounds.
     /// </summary>

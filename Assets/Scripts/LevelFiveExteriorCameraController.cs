@@ -252,7 +252,7 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
             : new Vector3(0f, 0f, 15f);
         var parkingPosition = exteriorTruck != null
             ? exteriorTruck.position
-            : new Vector3(25f, 0f, 29.75f);
+            : new Vector3(12f, 0f, 30.5f);
 
         // Framing the midpoint guarantees that both the gate and waiting
         // truck stay in view. A small bias toward the forklift preserves its

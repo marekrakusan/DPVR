@@ -16,6 +16,8 @@ public sealed class LevelIntroOverlay : MonoBehaviour
     private int menuSelection;
     private bool confirmingQuit;
     private int quitSelection;
+    private bool showingControls;
+    private const int MainMenuOptionCount = 4;
 
     private void Awake()
     {
@@ -44,6 +46,16 @@ public sealed class LevelIntroOverlay : MonoBehaviour
             return;
         }
 
+        if (showingControls)
+        {
+            if (keyboard.escapeKey.wasPressedThisFrame || keyboard.enterKey.wasPressedThisFrame ||
+                keyboard.spaceKey.wasPressedThisFrame)
+            {
+                showingControls = false;
+            }
+            return;
+        }
+
         if (confirmingQuit)
         {
             if (keyboard.leftArrowKey.wasPressedThisFrame || keyboard.upArrowKey.wasPressedThisFrame || keyboard.aKey.wasPressedThisFrame || keyboard.wKey.wasPressedThisFrame)
@@ -55,8 +67,10 @@ public sealed class LevelIntroOverlay : MonoBehaviour
             return;
         }
 
-        if (keyboard.upArrowKey.wasPressedThisFrame || keyboard.wKey.wasPressedThisFrame) menuSelection = (menuSelection + 2) % 3;
-        if (keyboard.downArrowKey.wasPressedThisFrame || keyboard.sKey.wasPressedThisFrame) menuSelection = (menuSelection + 1) % 3;
+        if (keyboard.upArrowKey.wasPressedThisFrame || keyboard.wKey.wasPressedThisFrame)
+            menuSelection = (menuSelection + MainMenuOptionCount - 1) % MainMenuOptionCount;
+        if (keyboard.downArrowKey.wasPressedThisFrame || keyboard.sKey.wasPressedThisFrame)
+            menuSelection = (menuSelection + 1) % MainMenuOptionCount;
         if (keyboard.enterKey.wasPressedThisFrame || keyboard.spaceKey.wasPressedThisFrame) ActivateMainMenuSelection();
     }
 
@@ -152,6 +166,12 @@ public sealed class LevelIntroOverlay : MonoBehaviour
             return;
         }
 
+        if (showingControls)
+        {
+            DrawControlsMenu(x, width, title, button);
+            return;
+        }
+
         if (confirmingQuit)
         {
             DrawDarkPanel(new Rect(x - 26f, Screen.height * 0.325f, width + 52f, Screen.height * 0.27f));
@@ -161,13 +181,14 @@ public sealed class LevelIntroOverlay : MonoBehaviour
             return;
         }
 
-        var firstButtonY = Screen.height * 0.38f;
+        var firstButtonY = Screen.height * 0.31f;
         var buttonHeight = 50f;
-        var lastButtonY = Screen.height * 0.54f;
-        // Use the same measured padding above and below the three menu
+        var buttonStep = Screen.height * 0.075f;
+        var lastButtonY = firstButtonY + buttonStep * (MainMenuOptionCount - 1);
+        // Use the same measured padding above and below all main-menu
         // buttons. Percentage-only panel dimensions looked balanced at one
         // resolution but made the lower black margin drift at others.
-        var verticalPadding = firstButtonY - Screen.height * 0.325f;
+        var verticalPadding = Mathf.Max(26f, Screen.height * 0.055f);
         DrawDarkPanel(new Rect(
             x - 26f,
             firstButtonY - verticalPadding,
@@ -177,15 +198,93 @@ public sealed class LevelIntroOverlay : MonoBehaviour
         {
             BeginGame();
         }
-        if (DrawSelectableButton(new Rect(x, Screen.height * 0.46f, width, buttonHeight), "Best Score", menuSelection == 1, button)) LevelProgression.ShowBestScores(true);
-        if (DrawSelectableButton(new Rect(x, lastButtonY, width, buttonHeight), "Quit", menuSelection == 2, button)) OpenQuitConfirmation();
+        if (DrawSelectableButton(new Rect(x, firstButtonY + buttonStep, width, buttonHeight), "Best Score", menuSelection == 1, button)) LevelProgression.ShowBestScores(true);
+        if (DrawSelectableButton(new Rect(x, firstButtonY + buttonStep * 2f, width, buttonHeight), "Controls", menuSelection == 2, button)) showingControls = true;
+        if (DrawSelectableButton(new Rect(x, lastButtonY, width, buttonHeight), "Quit", menuSelection == 3, button)) OpenQuitConfirmation();
     }
 
     private void ActivateMainMenuSelection()
     {
         if (menuSelection == 0) BeginGame();
         else if (menuSelection == 1) LevelProgression.ShowBestScores(true);
+        else if (menuSelection == 2) showingControls = true;
         else OpenQuitConfirmation();
+    }
+
+    private void DrawControlsMenu(float x, float width, GUIStyle title, GUIStyle button)
+    {
+        // Use the same compact, alternating-row treatment as Best Score so
+        // the controls read as a simple reference table rather than a block
+        // of instructions.
+        var panelTop = Screen.height * 0.135f;
+        var panelHeight = Screen.height * 0.665f;
+        DrawDarkPanel(new Rect(x - 26f, panelTop, width + 52f, panelHeight));
+        var controlsTitle = new GUIStyle(title)
+        {
+            fontSize = Mathf.RoundToInt(Mathf.Clamp(Screen.height * 0.055f, 34f, 52f))
+        };
+        GUI.Label(new Rect(x, panelTop + 18f, width, 74f), "CONTROLS", controlsTitle);
+
+        var actionStyle = new GUIStyle(GUI.skin.label)
+        {
+            alignment = TextAnchor.MiddleLeft,
+            fontSize = Mathf.RoundToInt(Mathf.Clamp(Screen.height * 0.027f, 18f, 22f)),
+            fontStyle = FontStyle.Bold,
+            normal = { textColor = Color.white }
+        };
+        var dotsStyle = new GUIStyle(actionStyle)
+        {
+            alignment = TextAnchor.MiddleLeft,
+            normal = { textColor = new Color(0.70f, 0.70f, 0.70f) }
+        };
+        var bindingStyle = new GUIStyle(actionStyle)
+        {
+            alignment = TextAnchor.MiddleRight,
+            normal = { textColor = Color.white }
+        };
+
+        // ForkliftController moves in world-space XZ: W/S change Z and A/D
+        // change X. Keeping that notation here makes the directions precise
+        // even after the forklift itself has rotated.
+        var actions = new[]
+        {
+            "Dopředu (+Z)",
+            "Dozadu (-Z)",
+            "Doleva (-X)",
+            "Doprava (+X)",
+            "Přiblížení / oddálení"
+        };
+        var bindings = new[]
+        {
+            "W  /  ↑",
+            "S  /  ↓",
+            "A  /  ←",
+            "D  /  →",
+            "Kolečko myši"
+        };
+
+        const string dots = "................................................";
+        var rowHeight = Mathf.Clamp(Screen.height * 0.043f, 28f, 36f);
+        var firstRow = panelTop + Mathf.Clamp(Screen.height * 0.145f, 92f, 120f);
+        var bindingWidth = Mathf.Min(150f, width * 0.34f);
+        var actionWidth = width * 0.50f;
+        for (var index = 0; index < actions.Length; index++)
+        {
+            var y = firstRow + index * (rowHeight + 5f);
+            if (index % 2 == 0)
+            {
+                DrawDarkPanel(new Rect(x + 12f, y, width - 24f, rowHeight), new Color(0.02f, 0.03f, 0.05f, 0.46f), false);
+            }
+
+            GUI.Label(new Rect(x + 20f, y, actionWidth, rowHeight), actions[index], actionStyle);
+            GUI.Label(new Rect(x + actionWidth + 8f, y, width - actionWidth - bindingWidth - 36f, rowHeight), dots, dotsStyle);
+            GUI.Label(new Rect(x + width - bindingWidth - 18f, y, bindingWidth, rowHeight), bindings[index], bindingStyle);
+        }
+
+        if (GUI.Button(new Rect(x, panelTop + panelHeight - 70f, width, 48f), "BACK", button))
+        {
+            showingControls = false;
+        }
     }
 
     private void BeginGame()
