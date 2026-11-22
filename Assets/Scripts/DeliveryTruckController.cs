@@ -89,6 +89,13 @@ public sealed class DeliveryTruckController : MonoBehaviour
     public bool ShouldHoldLoadCounterUntilLevelEnds => LoadedPackageCount > 0;
 
     /// <summary>
+    /// Lets Level-5 runtime hazards continue through the last parcel and the
+    /// loading decision, then stop once a completed or failed result is
+    /// actually on screen.
+    /// </summary>
+    public bool IsLevelOutcomeShown => levelOutcomeShown;
+
+    /// <summary>
     /// A screen-pinned counter could otherwise obscure the truck while it
     /// drives through the gate or manoeuvres in the courtyard.
     /// </summary>

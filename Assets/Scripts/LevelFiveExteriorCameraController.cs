@@ -20,8 +20,7 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
     private const float ViewHeight = 5f;
     private const float ViewEastOffset = 16f;
     private const float ViewNorthOffset = 14f;
-    private const float FollowFocusWeight = 0.08f;
-    private const float RotationFollowSpeed = 5f;
+    private const string RearThankYouSignName = "Rear_Wall_Thank_You_Sign";
 
     private static LevelFiveExteriorCameraController activeController;
 
@@ -36,6 +35,15 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
     private Camera exteriorCamera;
     private Transform exteriorTruck;
     private bool exteriorViewActive;
+    private GameObject rearThankYouSign;
+    private Material rearThankYouSignMaterial;
+
+    /// <summary>
+    /// The rear delivery camera must show the physical yard only.  World
+    /// overlays such as the facade counter use this to remain behind the
+    /// building instead of being pinned in front of this camera.
+    /// </summary>
+    public static bool IsExteriorViewActive => activeController != null && activeController.exteriorViewActive;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
     private static void InstallSceneLoadHook()
@@ -113,6 +121,7 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
         }
 
         ResolveReferences();
+        CreateRearThankYouSign();
     }
 
     private void LateUpdate()
@@ -120,10 +129,7 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
         if (!exteriorViewActive)
         {
             TrySwitchToExteriorView();
-            return;
         }
-
-        UpdateExteriorView();
     }
 
     private void OnDestroy()
@@ -133,6 +139,7 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
             activeController = null;
         }
 
+        DestroyRearThankYouSign();
         RestoreOriginalCamera();
     }
 
@@ -222,25 +229,10 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
         }
 
         exteriorViewActive = true;
-        SetExteriorPose(true);
+        SetExteriorPose();
     }
 
-    private void UpdateExteriorView()
-    {
-        if (exteriorCamera == null)
-        {
-            return;
-        }
-
-        if (exteriorTruck == null)
-        {
-            exteriorTruck = FindExteriorTruck();
-        }
-
-        SetExteriorPose(false);
-    }
-
-    private void SetExteriorPose(bool immediate)
+    private void SetExteriorPose()
     {
         if (exteriorCamera == null)
         {
@@ -252,7 +244,7 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
             : new Vector3(0f, 0f, 15f);
         var parkingPosition = exteriorTruck != null
             ? exteriorTruck.position
-            : new Vector3(12f, 0f, 30.5f);
+            : new Vector3(12f, 0f, 32f);
 
         // Framing the midpoint guarantees that both the gate and waiting
         // truck stay in view. A small bias toward the forklift preserves its
@@ -261,26 +253,12 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
         var focus = sharedFocus + Vector3.up * 1.45f;
         if (forklift != null)
         {
-            focus = Vector3.Lerp(focus, forklift.transform.position + Vector3.up * 1.1f, FollowFocusWeight);
+            focus = Vector3.Lerp(focus, forklift.transform.position + Vector3.up * 1.1f, 0.08f);
         }
 
         var position = sharedFocus + new Vector3(ViewEastOffset, ViewHeight, ViewNorthOffset);
         var rotation = Quaternion.LookRotation(focus - position, Vector3.up);
-        if (immediate)
-        {
-            exteriorCamera.transform.SetPositionAndRotation(position, rotation);
-        }
-        else
-        {
-            exteriorCamera.transform.position = Vector3.Lerp(
-                exteriorCamera.transform.position,
-                position,
-                1f - Mathf.Exp(-RotationFollowSpeed * Time.unscaledDeltaTime));
-            exteriorCamera.transform.rotation = Quaternion.Slerp(
-                exteriorCamera.transform.rotation,
-                rotation,
-                1f - Mathf.Exp(-RotationFollowSpeed * Time.unscaledDeltaTime));
-        }
+        exteriorCamera.transform.SetPositionAndRotation(position, rotation);
     }
 
     private Transform FindExteriorTruck()
@@ -289,8 +267,110 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
         return root != null ? root.transform : null;
     }
 
+    private void CreateRearThankYouSign()
+    {
+        // This is a runtime-only sign so it never overwrites the user's
+        // manually arranged building objects in the saved scene.
+        DestroyOrphanedRearThankYouSigns(null);
+
+        rearThankYouSign = new GameObject(RearThankYouSignName)
+        {
+            hideFlags = HideFlags.DontSave
+        };
+        // The north facade of the main hall is at Z = 25. The sign faces the
+        // exterior delivery camera, which views this facade from the north.
+        rearThankYouSign.transform.SetPositionAndRotation(
+            new Vector3(0f, 5.55f, 25.14f),
+            Quaternion.Euler(0f, 180f, 0f));
+
+        var backing = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        backing.name = "Thank_You_Backdrop";
+        backing.hideFlags = HideFlags.DontSave;
+        backing.transform.SetParent(rearThankYouSign.transform, false);
+        backing.transform.localPosition = Vector3.forward * 0.06f;
+        backing.transform.localScale = new Vector3(13.0f, 2.65f, 0.08f);
+        var backingCollider = backing.GetComponent<Collider>();
+        if (backingCollider != null)
+        {
+            Destroy(backingCollider);
+        }
+
+        var shader = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+        if (shader != null)
+        {
+            rearThankYouSignMaterial = new Material(shader)
+            {
+                hideFlags = HideFlags.DontSave
+            };
+            var backingRenderer = backing.GetComponent<Renderer>();
+            if (backingRenderer != null)
+            {
+                if (rearThankYouSignMaterial.HasProperty("_BaseColor"))
+                {
+                    rearThankYouSignMaterial.SetColor("_BaseColor", new Color(0.035f, 0.055f, 0.075f));
+                }
+                else if (rearThankYouSignMaterial.HasProperty("_Color"))
+                {
+                    rearThankYouSignMaterial.color = new Color(0.035f, 0.055f, 0.075f);
+                }
+                backingRenderer.sharedMaterial = rearThankYouSignMaterial;
+            }
+        }
+
+        var textObject = new GameObject("Thank_You_Text")
+        {
+            hideFlags = HideFlags.DontSave
+        };
+        textObject.transform.SetParent(rearThankYouSign.transform, false);
+        // Local -Z is the exterior side after the root's 180-degree yaw.
+        textObject.transform.localPosition = Vector3.back * 0.05f;
+        var text = textObject.AddComponent<TextMesh>();
+        text.text = "Thank you\nfor playing my game";
+        text.anchor = TextAnchor.MiddleCenter;
+        text.alignment = TextAlignment.Center;
+        text.fontSize = 72;
+        text.characterSize = 0.115f;
+        text.fontStyle = FontStyle.Bold;
+        text.lineSpacing = 0.78f;
+        text.color = new Color(1f, 0.84f, 0.22f);
+
+        var textRenderer = textObject.GetComponent<MeshRenderer>();
+        if (textRenderer != null)
+        {
+            textRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            textRenderer.receiveShadows = false;
+        }
+    }
+
+    private void DestroyRearThankYouSign()
+    {
+        DestroyOrphanedRearThankYouSigns(null);
+        rearThankYouSign = null;
+        if (rearThankYouSignMaterial != null)
+        {
+            Destroy(rearThankYouSignMaterial);
+            rearThankYouSignMaterial = null;
+        }
+    }
+
+    private static void DestroyOrphanedRearThankYouSigns(GameObject except)
+    {
+        foreach (var candidate in Resources.FindObjectsOfTypeAll<GameObject>())
+        {
+            if (candidate == null || candidate == except ||
+                candidate.name != RearThankYouSignName || !candidate.scene.IsValid())
+            {
+                continue;
+            }
+
+            candidate.SetActive(false);
+            Destroy(candidate);
+        }
+    }
+
     private void RestoreOriginalCamera()
     {
+        exteriorViewActive = false;
         if (exteriorCamera != null)
         {
             Destroy(exteriorCamera.gameObject);

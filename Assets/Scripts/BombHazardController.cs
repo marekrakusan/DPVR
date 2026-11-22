@@ -20,12 +20,20 @@ public sealed class BombHazardController : MonoBehaviour
     private const float TargetLeadTime = 3.0f;
     private const float BombFallHeight = 20f;
     private const float BombFallDuration = 1.55f;
+    // The two deliberate strikes on a fully loaded decoy truck should be
+    // immediate punctuation, not another long player-warning sequence.
+    private const float LoadedTruckBombLeadTime = 0.20f;
+    private const float LoadedTruckBombFallDuration = 0.55f;
     // A strike can clip a wheel, mast or fork tip rather than landing at the
     // transform pivot. Give the entire visible vehicle a modest safety
     // margin so every genuine edge hit costs speed.
     private const float ForkliftImpactPadding = 0.65f;
     private const float DirectForkliftHitRadius = 1.55f;
     private const float BombHitSpeedPenalty = 0.05f;
+    // Ordinary Level-5 strikes may blanket the yard and roofs, but they must
+    // never select either delivery truck.  The dedicated failure strike is
+    // the only exception and is created explicitly below.
+    private const float TruckExclusionPadding = 2.1f;
     private const int SampleRate = 22050;
     // Both hazard cues deliberately stay below the package-catch feedback in
     // the final mix. The impact is still distinct without masking a catch.
@@ -68,7 +76,11 @@ public sealed class BombHazardController : MonoBehaviour
         Exterior,
         Conveyor,
         LevelFiveBuilding,
-        LevelFiveScenery
+        LevelFiveScenery,
+        LevelFiveYard,
+        LevelFiveMainBuilding,
+        LevelFiveLeftBuilding,
+        LevelFiveRightBuilding
     }
 
     private readonly struct BombPlan
@@ -99,6 +111,7 @@ public sealed class BombHazardController : MonoBehaviour
 
     private ConveyorDropCoordinator coordinator;
     private ForkliftController forklift;
+    private DeliveryTruckController deliveryTruck;
     private AudioSource soundSource;
     private AudioClip fallingWhistleClip;
     private AudioClip explosionClip;
@@ -145,6 +158,26 @@ public sealed class BombHazardController : MonoBehaviour
         {
             Object.FindAnyObjectByType<ForkliftController>()?.ClearBombSpeedPenalty();
         }
+    }
+
+    /// <summary>
+    /// Drops the two deliberate Level-5 trap strikes onto the loaded truck.
+    /// They use the same marker, falling model, sound and impact effect as
+    /// every normal bomb, and begin in the same frame: one above the cab and
+    /// one above the cargo bed.  They are visual truck damage only, so they
+    /// do not accidentally penalise a forklift parked beside the vehicle.
+    /// </summary>
+    public static IEnumerator DropLoadedYardTruckBombs(DeliveryTruckController truck)
+    {
+        var controller = activeController != null
+            ? activeController
+            : Object.FindAnyObjectByType<BombHazardController>();
+        if (controller == null || truck == null)
+        {
+            yield break;
+        }
+
+        yield return controller.DropLoadedYardTruckBombsInternal(truck);
     }
 
     // The factory reloads the same scene between levels. Registering once
@@ -229,6 +262,7 @@ public sealed class BombHazardController : MonoBehaviour
         plans = GetPlansForLevel(level);
         coordinator = Object.FindAnyObjectByType<ConveyorDropCoordinator>();
         forklift = Object.FindAnyObjectByType<ForkliftController>();
+        deliveryTruck = Object.FindAnyObjectByType<DeliveryTruckController>();
         if (coordinator == null || (level != 5 && (plans == null || plans.Length == 0)))
         {
             enabled = false;
@@ -291,39 +325,103 @@ public sealed class BombHazardController : MonoBehaviour
     {
         // Start at the beginning of the round: the marker lead time still
         // gives the player three seconds before the first physical impact.
+        // The final barrage keeps running after parcel 30.  It stops only
+        // when Level 5 has actually reached its result state, rather than
+        // cutting off just as the player moves toward either truck.
         while (enabled && coordinator != null &&
-               coordinator.DeliveredPackageCount < coordinator.maximumPackagesPerRound)
+               (deliveryTruck == null || !deliveryTruck.IsLevelOutcomeShown))
         {
-            // Alternating targets makes exactly half of the impacts strike
-            // roofs while the remainder pepper the rear yard, props and belts.
-            var target = (levelFiveBombSequence & 1) == 0
-                ? TargetKind.LevelFiveBuilding
-                : TargetKind.LevelFiveScenery;
-            StartCoroutine(DropBomb(new BombPlan(0, target, levelFiveBombSequence / 2)));
+            // Each complete six-strike wave puts two bombs in the usable
+            // courtyard, one directly on a conveyor, and one on each
+            // building: main hall, left hall and right hall. The individual
+            // target grids have far more cells than a normal round uses, so
+            // no two bombs share a position.
+            StartCoroutine(DropBomb(GetLevelFiveBombPlan(levelFiveBombSequence)));
             levelFiveBombSequence++;
             yield return new WaitForSeconds(1f);
         }
     }
 
+    private static BombPlan GetLevelFiveBombPlan(int sequence)
+    {
+        var wave = Mathf.Max(0, sequence) / 6;
+        return (sequence % 6) switch
+        {
+            0 => new BombPlan(0, TargetKind.LevelFiveYard, wave * 3),
+            1 => new BombPlan(0, TargetKind.LevelFiveMainBuilding, wave),
+            2 => new BombPlan(0, TargetKind.Conveyor, wave),
+            3 => new BombPlan(0, TargetKind.LevelFiveLeftBuilding, wave),
+            4 => new BombPlan(0, TargetKind.LevelFiveYard, wave * 3 + 2),
+            _ => new BombPlan(0, TargetKind.LevelFiveRightBuilding, wave)
+        };
+    }
+
     private IEnumerator DropBomb(BombPlan plan)
     {
         var impact = ResolveImpact(plan);
+        yield return DropBombAtImpact(impact);
+    }
+
+    private IEnumerator DropLoadedYardTruckBombsInternal(DeliveryTruckController truck)
+    {
+        var bounds = GetTruckBounds(truck);
+        var forward = truck.transform.forward;
+        forward.y = 0f;
+        if (forward.sqrMagnitude < 0.0001f)
+        {
+            forward = Vector3.forward;
+        }
+        forward.Normalize();
+
+        // The truck model's cab faces local -Z.  The cargo anchor already
+        // follows the actual loaded bed, including any user-adjusted scale.
+        var cabCandidate = bounds.center - forward * Mathf.Max(0.9f, bounds.extents.z * 0.58f);
+        var cargoCandidate = truck.cargoAnchor != null
+            ? truck.cargoAnchor.position
+            : bounds.center + forward * Mathf.Max(0.9f, bounds.extents.z * 0.42f);
+        cabCandidate.y = bounds.max.y;
+        cargoCandidate.y = bounds.max.y;
+
+        var cabImpact = ResolveImpactAtPosition(cabCandidate, bounds.max.y);
+        var cargoImpact = ResolveImpactAtPosition(cargoCandidate, bounds.max.y);
+
+        // Start both standard bomb coroutines together.  Their target rings,
+        // fall and explosion therefore remain exactly synchronised.
+        StartCoroutine(DropBombAtImpact(
+            cabImpact,
+            false,
+            LoadedTruckBombLeadTime,
+            LoadedTruckBombFallDuration));
+        StartCoroutine(DropBombAtImpact(
+            cargoImpact,
+            false,
+            LoadedTruckBombLeadTime,
+            LoadedTruckBombFallDuration));
+        yield return new WaitForSeconds(LoadedTruckBombLeadTime + LoadedTruckBombFallDuration + 0.05f);
+    }
+
+    private IEnumerator DropBombAtImpact(
+        SurfaceImpact impact,
+        bool canAffectForklift = true,
+        float targetLeadTime = TargetLeadTime,
+        float bombFallDuration = BombFallDuration)
+    {
         var marker = CreateTargetMarker(impact);
         var elapsed = 0f;
-        while (elapsed < TargetLeadTime)
+        while (elapsed < targetLeadTime)
         {
             elapsed += Time.deltaTime;
-            PulseMarker(marker, elapsed / TargetLeadTime);
+            PulseMarker(marker, elapsed / Mathf.Max(0.01f, targetLeadTime));
             yield return null;
         }
 
         var bomb = CreateBombVisual(impact.Position + Vector3.up * BombFallHeight);
         PlayOneShot(fallingWhistleClip, FallingWhistleVolume);
         elapsed = 0f;
-        while (elapsed < BombFallDuration)
+        while (elapsed < bombFallDuration)
         {
             elapsed += Time.deltaTime;
-            var progress = Mathf.Clamp01(elapsed / BombFallDuration);
+            var progress = Mathf.Clamp01(elapsed / Mathf.Max(0.01f, bombFallDuration));
             bomb.transform.position = Vector3.Lerp(
                 impact.Position + Vector3.up * BombFallHeight,
                 // Keep every fall vertical, including on a sloped roof.
@@ -343,10 +441,10 @@ public sealed class BombHazardController : MonoBehaviour
         yield return null;
         DestroyTrackedEffect(bomb);
         DestroyTrackedEffect(marker);
-        Detonate(impact);
+        Detonate(impact, canAffectForklift);
     }
 
-    private void Detonate(SurfaceImpact impact)
+    private void Detonate(SurfaceImpact impact, bool canAffectForklift = true)
     {
         PlayOneShot(explosionClip, ExplosionVolume);
         CreateExplosionFlash(impact);
@@ -356,7 +454,7 @@ public sealed class BombHazardController : MonoBehaviour
         // nearby scenery remain purely visual impacts. A vertical strike may
         // hit the cab or mast above the transform pivot, so do not reject it
         // merely because its contact point has a different Y coordinate.
-        if (forklift != null && IsDirectForkliftImpact(impact.Position))
+        if (canAffectForklift && forklift != null && IsDirectForkliftImpact(impact.Position))
         {
             forklift.ApplyBombSpeedPenalty(BombHitSpeedPenalty);
             ShowSpeedPenaltySign();
@@ -408,18 +506,179 @@ public sealed class BombHazardController : MonoBehaviour
 
     private SurfaceImpact ResolveImpact(BombPlan plan)
     {
-        var candidate = GetCandidatePosition(plan);
+        var candidate = GetSafeCandidatePosition(plan);
+        var fallbackHeight = plan.Target == TargetKind.Building ||
+                             plan.Target == TargetKind.LevelFiveBuilding ||
+                             plan.Target == TargetKind.LevelFiveMainBuilding ||
+                             plan.Target == TargetKind.LevelFiveLeftBuilding ||
+                             plan.Target == TargetKind.LevelFiveRightBuilding
+            ? 8.2f
+            : GroundHeight;
+        return ResolveImpactAtPosition(candidate, fallbackHeight);
+    }
+
+    private SurfaceImpact ResolveImpactAtPosition(Vector3 candidate, float fallbackHeight)
+    {
         if (Physics.Raycast(candidate + Vector3.up * 60f, Vector3.down, out var hit, 100f,
                 Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
         {
             return new SurfaceImpact(hit.point, hit.normal);
         }
 
-        var fallbackHeight = plan.Target == TargetKind.Building ||
-                             plan.Target == TargetKind.LevelFiveBuilding
-            ? 8.2f
-            : GroundHeight;
         return new SurfaceImpact(new Vector3(candidate.x, fallbackHeight, candidate.z), Vector3.up);
+    }
+
+    private Vector3 GetSafeCandidatePosition(BombPlan plan)
+    {
+        // The Level-3/4 authored patterns are unchanged.  Only the endless
+        // Level-5 barrage needs to route around moving or waiting trucks.
+        if (LevelProgression.CurrentLevel != 5)
+        {
+            return GetCandidatePosition(plan);
+        }
+
+        const int maxAttempts = 96;
+        for (var attempt = 0; attempt < maxAttempts; attempt++)
+        {
+            var candidatePlan = new BombPlan(
+                plan.PackageOrdinal,
+                plan.Target,
+                plan.Variant + attempt);
+            var candidate = GetCandidatePosition(candidatePlan);
+            if (!IsInsideAnyTruckExclusion(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        // A custom scene could shrink one of the individual target grids
+        // until its cells are all occupied. In that exceptional case, use
+        // the large Level-5 yard grid instead of ever putting an ordinary
+        // bomb on a truck.
+        for (var fallbackVariant = 0; fallbackVariant < 192; fallbackVariant++)
+        {
+            var fallback = GetLevelFiveYardPosition(plan.Variant + fallbackVariant);
+            if (!IsInsideAnyTruckExclusion(fallback))
+            {
+                return fallback;
+            }
+        }
+
+        // The two truck exclusion areas cannot cover the entire yard, but
+        // retain a deterministic last resort for a deliberately extreme
+        // player-edited layout.
+        return new Vector3(-6.25f, GroundHeight, -9.5f);
+    }
+
+    private static bool IsInsideAnyTruckExclusion(Vector3 candidate)
+    {
+        foreach (var truck in Resources.FindObjectsOfTypeAll<DeliveryTruckController>())
+        {
+            if (truck == null || !truck.gameObject.scene.IsValid() ||
+                !truck.gameObject.activeInHierarchy)
+            {
+                continue;
+            }
+
+            if (TryGetTruckBounds(truck, out var bounds) &&
+                IsInsideTruckExclusion(candidate, bounds))
+            {
+                return true;
+            }
+        }
+
+        // The final-level parking truck is a runtime duplicate without a
+        // DeliveryTruckController, so test its visual/collider bounds too.
+        var exteriorTruck = GameObject.Find("Level5_External_Parking_Truck");
+        return exteriorTruck != null && exteriorTruck.activeInHierarchy &&
+               TryGetHierarchyBounds(exteriorTruck.transform, out var exteriorBounds) &&
+               IsInsideTruckExclusion(candidate, exteriorBounds);
+    }
+
+    private static bool IsInsideTruckExclusion(Vector3 candidate, Bounds bounds)
+    {
+        var closestX = Mathf.Clamp(candidate.x, bounds.min.x, bounds.max.x);
+        var closestZ = Mathf.Clamp(candidate.z, bounds.min.z, bounds.max.z);
+        var deltaX = candidate.x - closestX;
+        var deltaZ = candidate.z - closestZ;
+        return deltaX * deltaX + deltaZ * deltaZ <= TruckExclusionPadding * TruckExclusionPadding;
+    }
+
+    private static Bounds GetTruckBounds(DeliveryTruckController truck)
+    {
+        if (TryGetTruckBounds(truck, out var bounds))
+        {
+            return bounds;
+        }
+
+        return new Bounds(
+            truck.transform.position + Vector3.up * 1.5f,
+            new Vector3(2.8f, 3f, 6.4f));
+    }
+
+    private static bool TryGetTruckBounds(DeliveryTruckController truck, out Bounds bounds)
+    {
+        if (truck != null && truck.truckVisual != null &&
+            TryGetHierarchyBounds(truck.truckVisual, out bounds))
+        {
+            return true;
+        }
+
+        if (truck != null && TryGetHierarchyBounds(truck.transform, out bounds))
+        {
+            return true;
+        }
+
+        bounds = default;
+        return false;
+    }
+
+    private static bool TryGetHierarchyBounds(Transform root, out Bounds bounds)
+    {
+        var hasBounds = false;
+        bounds = default;
+        if (root == null)
+        {
+            return false;
+        }
+
+        foreach (var renderer in root.GetComponentsInChildren<Renderer>(true))
+        {
+            if (!renderer.enabled || !renderer.gameObject.activeInHierarchy)
+            {
+                continue;
+            }
+
+            if (!hasBounds)
+            {
+                bounds = renderer.bounds;
+                hasBounds = true;
+            }
+            else
+            {
+                bounds.Encapsulate(renderer.bounds);
+            }
+        }
+
+        foreach (var collider in root.GetComponentsInChildren<Collider>(true))
+        {
+            if (!collider.enabled || !collider.gameObject.activeInHierarchy)
+            {
+                continue;
+            }
+
+            if (!hasBounds)
+            {
+                bounds = collider.bounds;
+                hasBounds = true;
+            }
+            else
+            {
+                bounds.Encapsulate(collider.bounds);
+            }
+        }
+
+        return hasBounds;
     }
 
     private Vector3 GetCandidatePosition(BombPlan plan)
@@ -434,6 +693,10 @@ public sealed class BombHazardController : MonoBehaviour
             TargetKind.Conveyor => GetConveyorPosition(plan.Variant),
             TargetKind.LevelFiveBuilding => GetLevelFiveBuildingPosition(plan.Variant),
             TargetKind.LevelFiveScenery => GetLevelFiveSceneryPosition(plan.Variant),
+            TargetKind.LevelFiveYard => GetLevelFiveYardPosition(plan.Variant),
+            TargetKind.LevelFiveMainBuilding => GetLevelFiveMainBuildingPosition(plan.Variant),
+            TargetKind.LevelFiveLeftBuilding => GetLevelFiveSideBuildingPosition(plan.Variant, -1f),
+            TargetKind.LevelFiveRightBuilding => GetLevelFiveSideBuildingPosition(plan.Variant, 1f),
             _ => Vector3.zero
         };
     }
@@ -560,6 +823,64 @@ public sealed class BombHazardController : MonoBehaviour
         point.x += (pass % 5 - 2) * 0.31f;
         point.z += (pass / 5 % 5 - 2) * 0.27f;
         return point;
+    }
+
+    private static Vector3 GetLevelFiveYardPosition(int sequence)
+    {
+        // A shuffled 16 x 12 courtyard grid supplies 192 unique safe ground
+        // strikes before a new offset is ever needed.  It stays clear of the
+        // side conveyors while still covering the whole playable yard.
+        const int columns = 16;
+        const int rows = 12;
+        const int cellCount = columns * rows;
+        var safeSequence = Mathf.Max(0, sequence);
+        var pass = safeSequence / cellCount;
+        var grid = (safeSequence * 37) % cellCount;
+        var column = grid % columns;
+        var row = grid / columns;
+        var x = Mathf.Lerp(-6.25f, 6.25f, column / (float)(columns - 1));
+        var z = Mathf.Lerp(-9.5f, 10.5f, row / (float)(rows - 1));
+        x += (pass % 5 - 2) * 0.055f;
+        z += (pass / 5 % 5 - 2) * 0.055f;
+        return new Vector3(x, GroundHeight, z);
+    }
+
+    private static Vector3 GetLevelFiveMainBuildingPosition(int sequence)
+    {
+        // Wide, evenly distributed grid across the pitched main-hall roof.
+        const int columns = 16;
+        const int rows = 8;
+        const int cellCount = columns * rows;
+        var safeSequence = Mathf.Max(0, sequence);
+        var pass = safeSequence / cellCount;
+        var grid = (safeSequence * 29) % cellCount;
+        var column = grid % columns;
+        var row = grid / columns;
+        var x = Mathf.Lerp(-13.8f, 13.8f, column / (float)(columns - 1));
+        var z = Mathf.Lerp(16.4f, 23.7f, row / (float)(rows - 1));
+        x += (pass % 5 - 2) * 0.055f;
+        z += (pass / 5 % 5 - 2) * 0.045f;
+        return new Vector3(x, 0f, z);
+    }
+
+    private static Vector3 GetLevelFiveSideBuildingPosition(int sequence, float side)
+    {
+        // The side halls use their own long grids.  A narrow X span keeps
+        // every ray on the roof, while the many Z cells prevent repeat scars.
+        const int columns = 4;
+        const int rows = 32;
+        const int cellCount = columns * rows;
+        var safeSequence = Mathf.Max(0, sequence);
+        var pass = safeSequence / cellCount;
+        var grid = (safeSequence * 23) % cellCount;
+        var column = grid % columns;
+        var row = grid / columns;
+        var localX = Mathf.Lerp(14.7f, 17.3f, column / (float)(columns - 1));
+        var x = side < 0f ? -localX : localX;
+        var z = Mathf.Lerp(-10.5f, 12.6f, row / (float)(rows - 1));
+        x += side * (pass % 5 - 2) * 0.045f;
+        z += (pass / 5 % 5 - 2) * 0.045f;
+        return new Vector3(x, 0f, z);
     }
 
     private GameObject CreateTargetMarker(SurfaceImpact impact)

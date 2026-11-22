@@ -59,6 +59,8 @@ public sealed class ForkliftLoadCounter : MonoBehaviour
     private Renderer[] counterFrameRenderers;
     private ShadowCastingMode[] counterFrameRestShadowModes;
     private bool counterFramePinned;
+    private bool counterFrameHiddenForExteriorView;
+    private readonly Dictionary<Renderer, bool> counterFrameRestEnabled = new();
     private Transform indicatorRoot;
     private TextMesh totalScoreText;
     private GameObject livesBackdrop;
@@ -78,6 +80,7 @@ public sealed class ForkliftLoadCounter : MonoBehaviour
     private void Update()
     {
         Refresh();
+        SetCounterFrameExteriorVisibility(LevelFiveExteriorCameraController.IsExteriorViewActive);
     }
 
     private void LateUpdate()
@@ -397,6 +400,16 @@ public sealed class ForkliftLoadCounter : MonoBehaviour
 
     private void KeepCounterInView()
     {
+        // In the Level-5 rear-camera shot the facade itself correctly hides
+        // the counter.  Do not pin a duplicate of it in front of the camera.
+        if (LevelFiveExteriorCameraController.IsExteriorViewActive)
+        {
+            RestoreCounterFrameRestPose();
+            SetCounterFrameExteriorVisibility(true);
+            return;
+        }
+
+        SetCounterFrameExteriorVisibility(false);
         if (!keepCounterVisibleWhileZoomed)
         {
             RestoreCounterFrameRestPose();
@@ -480,6 +493,33 @@ public sealed class ForkliftLoadCounter : MonoBehaviour
         }
 
         counterFramePinned = pinned;
+    }
+
+    private void SetCounterFrameExteriorVisibility(bool hidden)
+    {
+        if (counterFrame == null || counterFrameHiddenForExteriorView == hidden)
+        {
+            return;
+        }
+
+        // Query each time on a state change: life icons may have been
+        // recreated since the last visit, and must be hidden too.
+        foreach (var renderer in counterFrame.GetComponentsInChildren<Renderer>(true))
+        {
+            if (renderer == null)
+            {
+                continue;
+            }
+
+            if (!counterFrameRestEnabled.ContainsKey(renderer))
+            {
+                counterFrameRestEnabled.Add(renderer, renderer.enabled);
+            }
+
+            renderer.enabled = hidden ? false : counterFrameRestEnabled[renderer];
+        }
+
+        counterFrameHiddenForExteriorView = hidden;
     }
 
     private void CacheCounterFrameRenderers()

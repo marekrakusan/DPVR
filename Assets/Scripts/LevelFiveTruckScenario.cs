@@ -15,8 +15,8 @@ using UnityEngine.SceneManagement;
 public sealed class LevelFiveTruckScenario : MonoBehaviour
 {
     private const int LevelNumber = 5;
-    private const int SampleRate = 22050;
     private const float ExternalLiftDistance = 3.2f;
+    private const float NorthAccessRoadCentreZ = 32f;
     // The outside loading rectangle is deliberately broad enough for the
     // whole forklift, not just its fork tips. The old one-metre threshold
     // raised the tines but often never reached the transfer itself.
@@ -28,13 +28,6 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
     // towards +Z. This leaves the forklift's rear wheels visibly close to the
     // rear wall instead of centring the vehicle on the truck.
     private static readonly Vector3 ExteriorForkliftBedPosition = new(0f, 1.18f, 2.35f);
-    private const float LureBombFallHeight = 14f;
-    private const float LureBombFallDuration = 1.1f;
-    // These special Level-5 effects deliberately remain below the forklift
-    // package-catch cue. They are separate from the general bomb hazards,
-    // because their targets move with the decoy truck.
-    private const float LureBombWhistleVolume = 0.16f;
-    private const float LureBombExplosionVolume = 0.17f;
 
     private static LevelFiveTruckScenario activeScenario;
 
@@ -53,12 +46,7 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
     private bool externalDeliveryComplete;
     private bool externalTruckDeparting;
     private bool lureFailureStarted;
-    private Material lureBombMaterial;
-    private Material lureExplosionMaterial;
     private Material lureScorchMaterial;
-    private AudioSource lureBombAudioSource;
-    private AudioClip lureBombWhistleClip;
-    private AudioClip lureBombExplosionClip;
 
     /// <summary>
     /// The delivery controller calls this only while it is waiting beside the
@@ -179,11 +167,13 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
             activeScenario = null;
         }
 
-        DestroyRuntimeObject(lureBombMaterial);
-        DestroyRuntimeObject(lureExplosionMaterial);
+        // The exterior truck is a standalone DontSave root.  Unlike normal
+        // scene children, it does not disappear automatically if Unity keeps
+        // the scene alive between Play sessions or retries.
+        DestroyExternalParkingTruckRoots(null);
+        externalTruckRoot = null;
+
         DestroyRuntimeObject(lureScorchMaterial);
-        DestroyRuntimeObject(lureBombWhistleClip);
-        DestroyRuntimeObject(lureBombExplosionClip);
         DestroyRuntimeObject(exteriorLoadingRoad);
         DestroyRuntimeObject(exteriorLoadingRoadFallbackMaterial);
         DestroyRuntimeObject(externalLoadingZoneMaterial);
@@ -330,49 +320,13 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         FactoryAudioController.StopTruckMotion();
     }
 
-    private IEnumerator DropLureTruckBombs()
-    {
-        if (decoyTruck == null || decoyTruck.truckVisual == null)
-        {
-            yield break;
-        }
-
-        // The tarp is normally hidden while the decoy receives the packages.
-        // Its disabled renderers still define the cargo roof, guaranteeing a
-        // central roof strike among the five bombs. Place the other strikes
-        // in the truck's own axes, not in an axis-aligned world bounding box:
-        // the latter could put a strike visibly behind a rotated truck.
-        var bounds = GetCompleteRendererBounds(decoyTruck.truckVisual, decoyTruck.transform.position);
-        var roofY = bounds.max.y - 0.03f;
-        var cargoCentre = decoyTruck.cargoAnchor != null
-            ? decoyTruck.cargoAnchor.position
-            : bounds.center;
-        var right = decoyTruck.transform.right;
-        var forward = decoyTruck.transform.forward;
-        var impacts = new[]
-        {
-            new Vector3(cargoCentre.x, roofY, cargoCentre.z),
-            WithRoofHeight(cargoCentre + right * 0.62f + forward * 0.92f, roofY),
-            WithRoofHeight(cargoCentre - right * 0.62f - forward * 0.78f, roofY),
-            WithRoofHeight(cargoCentre + right * 0.42f - forward * 1.12f, roofY),
-            WithRoofHeight(cargoCentre - right * 0.42f + forward * 1.10f, roofY)
-        };
-
-        for (var index = 0; index < impacts.Length; index++)
-        {
-            StartCoroutine(DropLureBomb(impacts[index], index * 0.14f));
-        }
-
-        yield return new WaitForSeconds(LureBombFallDuration + 0.14f * (impacts.Length - 1) + 0.28f);
-    }
-
     private IEnumerator LureTruckFailureRoutine()
     {
         // Let the player register that the boxes are in the decoy before the
-        // first bomb appears above its covered-off cargo bed.
+        // two normal bomb markers appear over its cab and loaded cargo bed.
         yield return new WaitForSeconds(0.45f);
 
-        yield return StartCoroutine(DropLureTruckBombs());
+        yield return StartCoroutine(BombHazardController.DropLoadedYardTruckBombs(decoyTruck));
 
         TurnDecoyIntoWreck();
         yield return new WaitForSeconds(0.35f);
@@ -380,43 +334,6 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         // ShowResult records the failed round synchronously. Clear it only
         // after that call, preserving scores earned in Levels 1–4.
         LevelProgression.ResetCurrentLevelScore();
-    }
-
-    private IEnumerator DropLureBomb(Vector3 impactPosition, float delay)
-    {
-        if (delay > 0f)
-        {
-            yield return new WaitForSeconds(delay);
-        }
-
-        var bomb = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-        bomb.name = "Level5_Lure_Truck_Bomb";
-        bomb.hideFlags = HideFlags.DontSave;
-        bomb.transform.position = impactPosition + Vector3.up * LureBombFallHeight;
-        bomb.transform.localScale = Vector3.one * 0.48f;
-        AssignMaterial(bomb.GetComponent<Renderer>(), GetLureBombMaterial());
-        PlayLureBombSound(GetLureBombWhistleClip(), LureBombWhistleVolume);
-
-        var elapsed = 0f;
-        while (elapsed < LureBombFallDuration)
-        {
-            elapsed += Time.deltaTime;
-            var progress = Mathf.Clamp01(elapsed / LureBombFallDuration);
-            bomb.transform.position = Vector3.Lerp(
-                impactPosition + Vector3.up * LureBombFallHeight,
-                impactPosition + Vector3.up * 0.18f,
-                Mathf.SmoothStep(0f, 1f, progress));
-            bomb.transform.Rotate(220f * Time.deltaTime, 120f * Time.deltaTime, 75f * Time.deltaTime, Space.World);
-            yield return null;
-        }
-
-        if (bomb != null)
-        {
-            Destroy(bomb);
-        }
-
-        CreateLureExplosion(impactPosition);
-        PlayLureBombSound(GetLureBombExplosionClip(), LureBombExplosionVolume);
     }
 
     private void TurnDecoyIntoWreck()
@@ -482,6 +399,12 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
 
     private void CreateExternalParkingTruck()
     {
+        // A prior Level-5 attempt can leave a hidden runtime root behind.
+        // Remove every old copy before creating the one and only truck that
+        // will wait outside the gate and eventually drive away.
+        DestroyExternalParkingTruckRoots(null);
+        externalTruckRoot = null;
+
         var sourceVisual = decoyTruck.truckVisual;
         CreateExteriorLoadingRoad();
         externalTruckRoot = new GameObject("Level5_External_Parking_Truck").transform;
@@ -528,6 +451,11 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
             return;
         }
 
+        // Keep the active truck, but remove any duplicate runtime clones
+        // retained by a previous retry or an Editor session without a full
+        // scene reload.
+        DestroyExternalParkingTruckRoots(externalTruckRoot);
+
         // Clear the obsolete runtime strip if a retry retained it from the
         // earlier layout. The authored north road is the only road needed.
         if (GameObject.Find("North_Access_Road") != null)
@@ -544,6 +472,23 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         // earlier, wall-intersecting parking position.
         externalTruckRoot.position = GetExteriorLoadingPosition();
         externalTruckRoot.rotation = Quaternion.Euler(0f, 90f, 0f);
+    }
+
+    private static void DestroyExternalParkingTruckRoots(Transform keep)
+    {
+        foreach (var candidate in Resources.FindObjectsOfTypeAll<GameObject>())
+        {
+            if (candidate == null || candidate.name != "Level5_External_Parking_Truck" ||
+                !candidate.scene.IsValid() || candidate.transform == keep)
+            {
+                continue;
+            }
+
+            // Hide immediately so no stale truck remains visible for the
+            // frame in which its deferred Unity destruction is queued.
+            candidate.SetActive(false);
+            Destroy(candidate);
+        }
     }
 
     private Transform CreateMatchingAnchor(string objectName, Transform source, Vector3 fallbackPosition)
@@ -758,13 +703,10 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         // accessible from the gate without intersecting the hall wall.
         // Move farther onto the access road than the parking edge so the
         // truck's visual body has a reliable gap from the north hall wall.
-        return new Vector3(12f, decoyTruck.transform.position.y, 30.5f);
-    }
-
-    private static Vector3 WithRoofHeight(Vector3 position, float height)
-    {
-        position.y = height;
-        return position;
+        // Park and depart along the centre line of the actual north access
+        // road. Keeping the root at Z=32 prevents the outer wheel from
+        // riding over the grass along the road's lower edge.
+        return new Vector3(12f, decoyTruck.transform.position.y, NorthAccessRoadCentreZ);
     }
 
     private static float HorizontalDistance(Vector3 a, Vector3 b)
@@ -792,6 +734,9 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         if (Mathf.Abs(direction.x) >= Mathf.Abs(direction.z))
         {
             end.x = direction.x < 0f ? bounds.min.x + 3f : bounds.max.x - 3f;
+            // Keep the whole vehicle centered in the narrow road strip all
+            // the way to its far end, not merely at its original start.
+            end.z = bounds.center.z;
         }
         else
         {
@@ -850,120 +795,6 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         return result;
     }
 
-    private static Bounds GetCompleteRendererBounds(Transform root, Vector3 fallbackPosition)
-    {
-        var hasBounds = false;
-        var result = new Bounds(fallbackPosition, Vector3.one);
-        if (root == null)
-        {
-            return result;
-        }
-
-        // Include disabled tarp and lettering renderers: those parts are
-        // intentionally hidden during loading, but they still define the
-        // actual cargo-roof height for the final bomb strike.
-        foreach (var renderer in root.GetComponentsInChildren<Renderer>(true))
-        {
-            if (!hasBounds)
-            {
-                result = renderer.bounds;
-                hasBounds = true;
-            }
-            else
-            {
-                result.Encapsulate(renderer.bounds);
-            }
-        }
-
-        return result;
-    }
-
-    private void CreateLureExplosion(Vector3 position)
-    {
-        var flash = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-        flash.name = "Level5_Lure_Truck_Explosion";
-        flash.hideFlags = HideFlags.DontSave;
-        flash.transform.position = position + Vector3.up * 0.22f;
-        flash.transform.localScale = Vector3.one * 1.75f;
-        AssignMaterial(flash.GetComponent<Renderer>(), GetLureExplosionMaterial());
-        Destroy(flash.GetComponent<Collider>());
-        Destroy(flash, 0.18f);
-    }
-
-    private void PlayLureBombSound(AudioClip clip, float volume)
-    {
-        if (clip == null)
-        {
-            return;
-        }
-
-        if (lureBombAudioSource == null)
-        {
-            lureBombAudioSource = gameObject.AddComponent<AudioSource>();
-            lureBombAudioSource.playOnAwake = false;
-            lureBombAudioSource.spatialBlend = 0f;
-            lureBombAudioSource.dopplerLevel = 0f;
-        }
-
-        lureBombAudioSource.PlayOneShot(clip, volume);
-    }
-
-    private AudioClip GetLureBombWhistleClip()
-    {
-        if (lureBombWhistleClip != null)
-        {
-            return lureBombWhistleClip;
-        }
-
-        const float duration = 1.12f;
-        var count = Mathf.CeilToInt(duration * SampleRate);
-        var samples = new float[count];
-        var phase = 0f;
-        for (var index = 0; index < count; index++)
-        {
-            var progress = index / (float)(count - 1);
-            var frequency = Mathf.Lerp(230f, 1160f, progress * progress);
-            phase += Mathf.PI * 2f * frequency / SampleRate;
-            var envelope = Mathf.Sin(Mathf.PI * Mathf.Clamp01(progress / 0.10f)) *
-                           Mathf.Sin(Mathf.PI * Mathf.Clamp01((1f - progress) / 0.13f));
-            samples[index] = (Mathf.Sin(phase) * 0.13f + Mathf.Sin(phase * 0.5f) * 0.03f) * envelope;
-        }
-
-        lureBombWhistleClip = AudioClip.Create("Level5_Lure_Bomb_Whistle", count, 1, SampleRate, false);
-        lureBombWhistleClip.SetData(samples, 0);
-        lureBombWhistleClip.hideFlags = HideFlags.DontSave;
-        return lureBombWhistleClip;
-    }
-
-    private AudioClip GetLureBombExplosionClip()
-    {
-        if (lureBombExplosionClip != null)
-        {
-            return lureBombExplosionClip;
-        }
-
-        const float duration = 0.56f;
-        var count = Mathf.CeilToInt(duration * SampleRate);
-        var samples = new float[count];
-        for (var index = 0; index < count; index++)
-        {
-            var time = index / (float)SampleRate;
-            var progress = time / duration;
-            var envelope = Mathf.Exp(-progress * 6.2f) *
-                           Mathf.Sin(Mathf.PI * Mathf.Clamp01((1f - progress) / 0.09f));
-            var bass = Mathf.Sin(time * Mathf.PI * 2f * 54f) * 0.46f +
-                       Mathf.Sin(time * Mathf.PI * 2f * 84f) * 0.20f;
-            var crack = Mathf.Sin(time * Mathf.PI * 2f * 530f) * 0.065f +
-                        Mathf.Sin(time * Mathf.PI * 2f * 900f) * 0.025f;
-            samples[index] = Mathf.Clamp((bass + crack) * envelope, -0.72f, 0.72f);
-        }
-
-        lureBombExplosionClip = AudioClip.Create("Level5_Lure_Bomb_Explosion", count, 1, SampleRate, false);
-        lureBombExplosionClip.SetData(samples, 0);
-        lureBombExplosionClip.hideFlags = HideFlags.DontSave;
-        return lureBombExplosionClip;
-    }
-
     private void CreateWreckScorch(Vector3 position)
     {
         var scorch = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
@@ -995,26 +826,6 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
 
             renderer.SetPropertyBlock(block, index);
         }
-    }
-
-    private Material GetLureBombMaterial()
-    {
-        if (lureBombMaterial == null)
-        {
-            lureBombMaterial = CreateRuntimeMaterial(new Color(0.045f, 0.045f, 0.05f, 1f), 0.18f);
-        }
-
-        return lureBombMaterial;
-    }
-
-    private Material GetLureExplosionMaterial()
-    {
-        if (lureExplosionMaterial == null)
-        {
-            lureExplosionMaterial = CreateRuntimeMaterial(new Color(1f, 0.32f, 0.035f, 1f), 0.42f);
-        }
-
-        return lureExplosionMaterial;
     }
 
     private Material GetLureScorchMaterial()

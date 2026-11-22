@@ -910,20 +910,38 @@ public sealed class PenguinEncounterController : MonoBehaviour
         }
 
         var seat = driverSeatAnchor != null ? driverSeatAnchor : forklift.transform;
+        var pivot = aPillarAnchor != null ? aPillarAnchor : forklift.transform;
         var startPosition = bonusPenguin.transform.position;
-        var targetPosition = seat.position + seat.right * ((packageOrdinal & 1) == 0 ? 0.18f : -0.18f) + Vector3.up * 0.08f;
-        var startRotation = bonusPenguin.transform.rotation;
-        var targetRotation = GetSeatedPenguinRotation(seat);
+        var seatSideOffset = (packageOrdinal & 1) == 0 ? 0.18f : -0.18f;
+        // Keep each extra penguin close to the steering wheel and let the
+        // seat's own orientation determine the final, upright pose.
+        var targetLocalPosition = new Vector3(seatSideOffset, 0.08f, 0.12f);
+        var targetPosition = seat.TransformPoint(targetLocalPosition);
+        var boardOffset = startPosition - pivot.position;
+        boardOffset.y = 0f;
+        if (boardOffset.sqrMagnitude < 0.04f)
+        {
+            boardOffset = -forklift.transform.forward * 0.75f;
+        }
+
+        var radius = Mathf.Max(0.28f, boardOffset.magnitude);
+        var seatedRotation = GetSeatedPenguinRotation(seat, baseRotation);
+        // Slerp can choose a sideways axis for an exact half-turn.  The
+        // explicit world-up yaw below keeps the bonus penguins vertical,
+        // matching the main penguin's visible boarding movement.
+        bonusPenguin.transform.rotation = Quaternion.AngleAxis(180f, Vector3.up) * seatedRotation;
         var elapsed = 0f;
         while (elapsed < boardingDuration && bonusPenguin != null)
         {
             elapsed += Time.deltaTime;
             var progress = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / boardingDuration));
-            var position = Vector3.Lerp(startPosition, targetPosition, progress);
-            position.y += Mathf.Sin(progress * Mathf.PI) * 0.55f;
-            bonusPenguin.transform.SetPositionAndRotation(
-                position,
-                Quaternion.Slerp(startRotation, targetRotation, progress));
+            var arcOffset = Quaternion.AngleAxis(-205f * progress, Vector3.up) * boardOffset.normalized;
+            var arcPosition = pivot.position + arcOffset * Mathf.Lerp(radius, 0.22f, progress);
+            arcPosition.y = Mathf.Lerp(startPosition.y, targetPosition.y, progress) +
+                            Mathf.Sin(progress * Mathf.PI) * 0.60f;
+            var position = Vector3.Lerp(arcPosition, targetPosition, progress * progress);
+            var rotation = Quaternion.AngleAxis(180f * (1f - progress), Vector3.up) * seatedRotation;
+            bonusPenguin.transform.SetPositionAndRotation(position, rotation);
             yield return null;
         }
 
@@ -933,7 +951,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
         }
 
         bonusPenguin.transform.SetParent(seat, true);
-        bonusPenguin.transform.localPosition = new Vector3((packageOrdinal & 1) == 0 ? 0.18f : -0.18f, 0.08f, 0f);
+        bonusPenguin.transform.localPosition = targetLocalPosition;
         bonusPenguin.transform.localRotation = Quaternion.Euler(0f, 180f, 0f) * baseRotation;
         levelFiveBonusPenguins.Remove(bonusPenguin);
         forklift.AddPenguinSpeedBonus(forkliftSpeedBonusMultiplier);
@@ -1051,6 +1069,11 @@ public sealed class PenguinEncounterController : MonoBehaviour
     private Quaternion GetSeatedPenguinRotation(Transform seat)
     {
         return seat.rotation * Quaternion.Euler(0f, 180f, 0f) * penguinBaseRotation;
+    }
+
+    private static Quaternion GetSeatedPenguinRotation(Transform seat, Quaternion baseRotation)
+    {
+        return seat.rotation * Quaternion.Euler(0f, 180f, 0f) * baseRotation;
     }
 
     private void ShowSpeedBonusSign()

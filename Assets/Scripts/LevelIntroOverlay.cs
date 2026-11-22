@@ -248,11 +248,11 @@ public sealed class LevelIntroOverlay : MonoBehaviour
         // even after the forklift itself has rotated.
         var actions = new[]
         {
-            "Dopředu (+Z)",
-            "Dozadu (-Z)",
-            "Doleva (-X)",
-            "Doprava (+X)",
-            "Přiblížení / oddálení"
+            "Forward (+Z)",
+            "Backward (-Z)",
+            "Left (-X)",
+            "Right (+X)",
+            "Zoom in / out"
         };
         var bindings = new[]
         {
@@ -260,7 +260,7 @@ public sealed class LevelIntroOverlay : MonoBehaviour
             "S  /  ↓",
             "A  /  ←",
             "D  /  →",
-            "Kolečko myši"
+            "Mouse wheel"
         };
 
         const string dots = "................................................";
