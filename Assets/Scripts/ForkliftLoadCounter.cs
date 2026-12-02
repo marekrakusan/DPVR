@@ -69,6 +69,9 @@ public sealed class ForkliftLoadCounter : MonoBehaviour
     private int lastLifeCount = -1;
     private int lastCampaignScore = -1;
     private float mainCounterTopLocalY = float.NaN;
+    private bool hasFacadeWindowEdges;
+    private float leftFacadeWindowRight;
+    private float rightFacadeWindowLeft;
 
     private void OnEnable()
     {
@@ -160,12 +163,13 @@ public sealed class ForkliftLoadCounter : MonoBehaviour
         }
 
         EnsureFacadeIndicators();
+        CacheFacadeWindowEdges();
         var score = LevelProgression.CampaignScore;
         if (totalScoreText != null && score != lastCampaignScore)
         {
             lastCampaignScore = score;
             totalScoreText.text = $"Total: {score:00}";
-            LayoutScoreBackdrop();
+            LayoutScoreBackdrop(hasFacadeWindowEdges ? rightFacadeWindowLeft : (float?)null);
         }
 
         var lives = LevelProgression.RemainingLives;
@@ -185,6 +189,17 @@ public sealed class ForkliftLoadCounter : MonoBehaviour
             FirstLifeIconX,
             GetMainCounterTopLocalY() - IndicatorPadding - LifeIconVisualCenterY - LifeIconVisualHeight * 0.5f,
             -0.18f);
+        if (hasFacadeWindowEdges)
+        {
+            // The black lives panel ends exactly at the outside trim of the
+            // closest left-hand window. This uses the current scene objects,
+            // so a later manual window move remains respected.
+            var currentRight = firstLifeIconPosition.x +
+                               (Mathf.Max(1, Mathf.Min(lives, lifeIconsPerRow)) - 1) * LifeIconSpacingX +
+                               LifeIconVisualCenterX + LifeIconVisualWidth * 0.5f +
+                               IndicatorPadding + LifePanelExtraPadding;
+            firstLifeIconPosition.x += leftFacadeWindowRight - currentRight;
+        }
         for (var index = 0; index < lives; index++)
         {
             var column = index % Mathf.Max(1, lifeIconsPerRow);
@@ -279,7 +294,7 @@ public sealed class ForkliftLoadCounter : MonoBehaviour
         return part;
     }
 
-    private void LayoutScoreBackdrop()
+    private void LayoutScoreBackdrop(float? desiredLeftEdge = null)
     {
         if (scoreBackdrop == null || totalScoreText == null || counterFrame == null)
         {
@@ -295,6 +310,18 @@ public sealed class ForkliftLoadCounter : MonoBehaviour
         if (!TryGetCounterLocalBounds(renderer.bounds, out var digitBounds))
         {
             return;
+        }
+
+        if (desiredLeftEdge.HasValue)
+        {
+            // Align the score panel's outside edge with the closest right
+            // window trim, not with an old hard-coded building coordinate.
+            totalScoreText.transform.localPosition += Vector3.right *
+                                                       (desiredLeftEdge.Value - (digitBounds.min.x - IndicatorPadding));
+            if (!TryGetCounterLocalBounds(renderer.bounds, out digitBounds))
+            {
+                return;
+            }
         }
 
         // Keep the panel top aligned with the main board, but use a tighter
@@ -319,6 +346,79 @@ public sealed class ForkliftLoadCounter : MonoBehaviour
             (left + right) * 0.5f,
             (panelTop + bottom) * 0.5f,
             -0.14f);
+    }
+
+    private void CacheFacadeWindowEdges()
+    {
+        if (hasFacadeWindowEdges || counterFrame == null)
+        {
+            return;
+        }
+
+        var leftRight = float.NegativeInfinity;
+        var rightLeft = float.PositiveInfinity;
+        foreach (var windowRoot in Resources.FindObjectsOfTypeAll<Transform>())
+        {
+            if (windowRoot == null || windowRoot.name != "Front_Window" ||
+                !windowRoot.gameObject.scene.IsValid() || !windowRoot.gameObject.activeInHierarchy ||
+                !TryGetHierarchyLocalBounds(windowRoot, out var localBounds))
+            {
+                continue;
+            }
+
+            // Only use windows that share the main facade plane. Side-hall
+            // windows have the same object name but sit on different walls.
+            if (Mathf.Abs(localBounds.center.z) > 1.5f)
+            {
+                continue;
+            }
+
+            if (localBounds.max.x < 0f && localBounds.max.x > leftRight)
+            {
+                leftRight = localBounds.max.x;
+            }
+            if (localBounds.min.x > 0f && localBounds.min.x < rightLeft)
+            {
+                rightLeft = localBounds.min.x;
+            }
+        }
+
+        if (!float.IsNegativeInfinity(leftRight) && !float.IsPositiveInfinity(rightLeft))
+        {
+            leftFacadeWindowRight = leftRight;
+            rightFacadeWindowLeft = rightLeft;
+            hasFacadeWindowEdges = true;
+        }
+    }
+
+    private bool TryGetHierarchyLocalBounds(Transform root, out Bounds localBounds)
+    {
+        localBounds = default;
+        var hasBounds = false;
+        foreach (var renderer in root.GetComponentsInChildren<Renderer>(true))
+        {
+            if (renderer == null || !renderer.enabled)
+            {
+                continue;
+            }
+
+            if (!TryGetCounterLocalBounds(renderer.bounds, out var rendererBounds))
+            {
+                continue;
+            }
+
+            if (!hasBounds)
+            {
+                localBounds = rendererBounds;
+                hasBounds = true;
+            }
+            else
+            {
+                localBounds.Encapsulate(rendererBounds);
+            }
+        }
+
+        return hasBounds;
     }
 
     private void CacheCounterFrameRestPose()

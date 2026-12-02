@@ -140,6 +140,10 @@ public static class LevelProgression
         // A full campaign reset is the clean boundary for bomb marks and
         // temporary speed penalties. Do not call this for a simple retry.
         BombHazardController.ClearCampaignEndConsequences();
+        // The Level-5 delivery view is a temporary camera. Restore and
+        // dispose it before reopening Level 1 so world-space penguins and
+        // forklift messages face the regular yard camera again.
+        LevelFiveExteriorCameraController.ResetExteriorView();
         currentLevel = 1;
         fullLoadDeliveryCount = 0;
         System.Array.Clear(bestRoundScores, 0, bestRoundScores.Length);

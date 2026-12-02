@@ -638,7 +638,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
         warningText.fontStyle = FontStyle.Bold;
         warningText.fontSize = 152;
         warningText.characterSize = 0.13f;
-        warningText.color = Color.black;
+        warningText.color = new Color(0.9f, 0.05f, 0.04f);
 
         warningRenderer = warningText.GetComponent<Renderer>();
         if (warningRenderer != null)

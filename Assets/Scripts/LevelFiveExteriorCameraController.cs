@@ -13,13 +13,13 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
 {
     private const int LevelNumber = 5;
     private const float GateClearance = 0.35f;
-    private const float ExteriorFieldOfView = 54f;
+    private const float ExteriorFieldOfView = 56f;
     // The delivery is intentionally seen from close range, approximately five
     // metres above ground. The gate remains on the left of the picture while
     // the east-side fence boundary stays visible on the right.
     private const float ViewHeight = 5f;
-    private const float ViewEastOffset = 16f;
-    private const float ViewNorthOffset = 14f;
+    private const float ViewEastOffset = 18f;
+    private const float ViewNorthOffset = 16f;
     private const string RearThankYouSignName = "Rear_Wall_Thank_You_Sign";
 
     private static LevelFiveExteriorCameraController activeController;
@@ -44,6 +44,37 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
     /// building instead of being pinned in front of this camera.
     /// </summary>
     public static bool IsExteriorViewActive => activeController != null && activeController.exteriorViewActive;
+
+    /// <summary>
+    /// Returns the game to its authored yard camera before a campaign restart
+    /// or menu transition.  Runtime billboards then resolve Camera.main from
+    /// the normal player view rather than from the former Level-5 rear view.
+    /// </summary>
+    public static void ResetExteriorView()
+    {
+        foreach (var candidate in Resources.FindObjectsOfTypeAll<LevelFiveExteriorCameraController>())
+        {
+            if (candidate == null || !candidate.gameObject.scene.IsValid())
+            {
+                continue;
+            }
+
+            candidate.DestroyRearThankYouSign();
+            candidate.RestoreOriginalCamera();
+            Object.Destroy(candidate.gameObject);
+        }
+
+        // Cover an interrupted Play session where the controller was already
+        // removed but its temporary camera object has not yet been collected.
+        var orphanedCamera = GameObject.Find("Level5_Exterior_Delivery_Camera");
+        if (orphanedCamera != null)
+        {
+            Object.Destroy(orphanedCamera);
+        }
+
+        DestroyOrphanedRearThankYouSigns(null);
+        activeController = null;
+    }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
     private static void InstallSceneLoadHook()
@@ -73,6 +104,7 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
         if (!scene.IsValid() || scene.name != "FactoryYard" ||
             LevelProgression.CurrentLevel != LevelNumber)
         {
+            ResetExteriorView();
             return;
         }
 
@@ -277,45 +309,13 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
         {
             hideFlags = HideFlags.DontSave
         };
-        // The north facade of the main hall is at Z = 25. The sign faces the
-        // exterior delivery camera, which views this facade from the north.
+        // The north facade of the main hall is at Z = 25.  Put the lettering
+        // just in front of its yellow outside face (toward positive Z), not
+        // inside the wall.  This avoids it being visible through the hall
+        // from the regular yard camera.
         rearThankYouSign.transform.SetPositionAndRotation(
-            new Vector3(0f, 5.55f, 25.14f),
+            new Vector3(0f, 5.75f, 25.34f),
             Quaternion.Euler(0f, 180f, 0f));
-
-        var backing = GameObject.CreatePrimitive(PrimitiveType.Cube);
-        backing.name = "Thank_You_Backdrop";
-        backing.hideFlags = HideFlags.DontSave;
-        backing.transform.SetParent(rearThankYouSign.transform, false);
-        backing.transform.localPosition = Vector3.forward * 0.06f;
-        backing.transform.localScale = new Vector3(13.0f, 2.65f, 0.08f);
-        var backingCollider = backing.GetComponent<Collider>();
-        if (backingCollider != null)
-        {
-            Destroy(backingCollider);
-        }
-
-        var shader = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
-        if (shader != null)
-        {
-            rearThankYouSignMaterial = new Material(shader)
-            {
-                hideFlags = HideFlags.DontSave
-            };
-            var backingRenderer = backing.GetComponent<Renderer>();
-            if (backingRenderer != null)
-            {
-                if (rearThankYouSignMaterial.HasProperty("_BaseColor"))
-                {
-                    rearThankYouSignMaterial.SetColor("_BaseColor", new Color(0.035f, 0.055f, 0.075f));
-                }
-                else if (rearThankYouSignMaterial.HasProperty("_Color"))
-                {
-                    rearThankYouSignMaterial.color = new Color(0.035f, 0.055f, 0.075f);
-                }
-                backingRenderer.sharedMaterial = rearThankYouSignMaterial;
-            }
-        }
 
         var textObject = new GameObject("Thank_You_Text")
         {
@@ -323,16 +323,16 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
         };
         textObject.transform.SetParent(rearThankYouSign.transform, false);
         // Local -Z is the exterior side after the root's 180-degree yaw.
-        textObject.transform.localPosition = Vector3.back * 0.05f;
+        textObject.transform.localPosition = Vector3.back * 0.035f;
         var text = textObject.AddComponent<TextMesh>();
         text.text = "Thank you\nfor playing my game";
         text.anchor = TextAnchor.MiddleCenter;
         text.alignment = TextAlignment.Center;
-        text.fontSize = 72;
-        text.characterSize = 0.115f;
+        text.fontSize = 82;
+        text.characterSize = 0.135f;
         text.fontStyle = FontStyle.Bold;
         text.lineSpacing = 0.78f;
-        text.color = new Color(1f, 0.84f, 0.22f);
+        text.color = Color.black;
 
         var textRenderer = textObject.GetComponent<MeshRenderer>();
         if (textRenderer != null)

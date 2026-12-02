@@ -8,6 +8,11 @@ using UnityEngine.InputSystem;
 /// </summary>
 public sealed class LevelIntroOverlay : MonoBehaviour
 {
+    // Every menu is drawn inside a single landscape design area and then
+    // uniformly scaled.  This prevents tall standalone-player windows from
+    // stretching the vertical gaps between buttons and headings.
+    private const float MenuReferenceWidth = 960f;
+    private const float MenuReferenceHeight = 540f;
     [Min(0.1f)] public float duration = 3f;
     public string levelLabel = "Level 1";
     public string objectiveLabel = "25/30\nto pass";
@@ -121,21 +126,41 @@ public sealed class LevelIntroOverlay : MonoBehaviour
 
     private void DrawMainMenu()
     {
-        var width = Mathf.Min(440f, Screen.width * 0.65f);
-        var x = (Screen.width - width) * 0.5f;
-        var title = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold, fontSize = Mathf.RoundToInt(Mathf.Clamp(Screen.height * 0.07f, 38f, 64f)), normal = { textColor = Color.white } };
+        var previousMatrix = GUI.matrix;
+        var scale = Mathf.Min(Screen.width / MenuReferenceWidth, Screen.height / MenuReferenceHeight);
+        var offset = new Vector3(
+            (Screen.width - MenuReferenceWidth * scale) * 0.5f,
+            (Screen.height - MenuReferenceHeight * scale) * 0.5f,
+            0f);
+        GUI.matrix = Matrix4x4.TRS(offset, Quaternion.identity, new Vector3(scale, scale, 1f));
+
+        try
+        {
+            DrawMainMenuContents();
+        }
+        finally
+        {
+            GUI.matrix = previousMatrix;
+        }
+    }
+
+    private void DrawMainMenuContents()
+    {
+        const float width = 440f;
+        var x = (MenuReferenceWidth - width) * 0.5f;
+        var title = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold, fontSize = 42, normal = { textColor = Color.white } };
         var button = new GUIStyle(GUI.skin.button)
         {
             fontStyle = FontStyle.Bold,
-            fontSize = Mathf.RoundToInt(Mathf.Clamp(Screen.height * 0.032f, 19f, 30f)),
+            fontSize = 22,
             normal = { textColor = Color.white },
             hover = { textColor = Color.white },
             active = { textColor = Color.white },
         };
         if (LevelProgression.IsBestScoresVisible)
         {
-            DrawDarkPanel(new Rect(x - 26f, Screen.height * 0.135f, width + 52f, Screen.height * 0.665f));
-            GUI.Label(new Rect(x, Screen.height * 0.18f, width, 80f), "BEST SCORE", title);
+            DrawDarkPanel(new Rect(x - 26f, 45f, width + 52f, 450f));
+            GUI.Label(new Rect(x, 61f, width, 58f), "BEST SCORE", title);
         }
 
         if (LevelProgression.IsBestScoresVisible)
@@ -151,7 +176,7 @@ public sealed class LevelIntroOverlay : MonoBehaviour
             const string dots = "................................................";
             for (var index = 0; index < entries.Length; index++)
             {
-                var y = Screen.height * 0.32f + index * 29f;
+                var y = 136f + index * 29f;
                 if (index % 2 == 0)
                 {
                     DrawDarkPanel(new Rect(x + 12f, y, width - 24f, 28f), new Color(0.02f, 0.03f, 0.05f, 0.46f), false);
@@ -162,7 +187,7 @@ public sealed class LevelIntroOverlay : MonoBehaviour
                 GUI.Label(new Rect(x + width - scoreWidth - swatchWidth - 8f, y, scoreWidth, 28f), entries[index].score.ToString(), scoreStyle);
                 DrawForkliftSwatch(new Rect(x + width - swatchWidth, y + 5f, 18f, 18f), entries[index].forkliftTier);
             }
-            if (GUI.Button(new Rect(x, Screen.height * 0.72f, width, 48f), "MAIN MENU", button)) LevelProgression.ShowBestScores(false);
+            if (GUI.Button(new Rect(x, 431f, width, 48f), "MAIN MENU", button)) LevelProgression.ShowBestScores(false);
             return;
         }
 
@@ -174,21 +199,18 @@ public sealed class LevelIntroOverlay : MonoBehaviour
 
         if (confirmingQuit)
         {
-            DrawDarkPanel(new Rect(x - 26f, Screen.height * 0.325f, width + 52f, Screen.height * 0.27f));
-            GUI.Label(new Rect(x, Screen.height * 0.38f, width, 50f), "Quit?", title);
-            if (DrawSelectableButton(new Rect(x, Screen.height * 0.49f, width * 0.46f, 50f), "Yes", quitSelection == 0, button)) ConfirmQuit(true);
-            if (DrawSelectableButton(new Rect(x + width * 0.54f, Screen.height * 0.49f, width * 0.46f, 50f), "No", quitSelection == 1, button)) ConfirmQuit(false);
+            DrawDarkPanel(new Rect(x - 26f, 160f, width + 52f, 190f));
+            GUI.Label(new Rect(x, 188f, width, 50f), "Quit?", title);
+            if (DrawSelectableButton(new Rect(x, 260f, width * 0.46f, 50f), "Yes", quitSelection == 0, button)) ConfirmQuit(true);
+            if (DrawSelectableButton(new Rect(x + width * 0.54f, 260f, width * 0.46f, 50f), "No", quitSelection == 1, button)) ConfirmQuit(false);
             return;
         }
 
-        var firstButtonY = Screen.height * 0.31f;
-        var buttonHeight = 50f;
-        var buttonStep = Screen.height * 0.075f;
+        const float firstButtonY = 165f;
+        const float buttonHeight = 48f;
+        const float buttonStep = 64f;
         var lastButtonY = firstButtonY + buttonStep * (MainMenuOptionCount - 1);
-        // Use the same measured padding above and below all main-menu
-        // buttons. Percentage-only panel dimensions looked balanced at one
-        // resolution but made the lower black margin drift at others.
-        var verticalPadding = Mathf.Max(26f, Screen.height * 0.055f);
+        const float verticalPadding = 30f;
         DrawDarkPanel(new Rect(
             x - 26f,
             firstButtonY - verticalPadding,
@@ -216,19 +238,19 @@ public sealed class LevelIntroOverlay : MonoBehaviour
         // Use the same compact, alternating-row treatment as Best Score so
         // the controls read as a simple reference table rather than a block
         // of instructions.
-        var panelTop = Screen.height * 0.135f;
-        var panelHeight = Screen.height * 0.665f;
+        const float panelTop = 45f;
+        const float panelHeight = 450f;
         DrawDarkPanel(new Rect(x - 26f, panelTop, width + 52f, panelHeight));
         var controlsTitle = new GUIStyle(title)
         {
-            fontSize = Mathf.RoundToInt(Mathf.Clamp(Screen.height * 0.055f, 34f, 52f))
+            fontSize = 40
         };
-        GUI.Label(new Rect(x, panelTop + 18f, width, 74f), "CONTROLS", controlsTitle);
+        GUI.Label(new Rect(x, panelTop + 16f, width, 60f), "CONTROLS", controlsTitle);
 
         var actionStyle = new GUIStyle(GUI.skin.label)
         {
             alignment = TextAnchor.MiddleLeft,
-            fontSize = Mathf.RoundToInt(Mathf.Clamp(Screen.height * 0.027f, 18f, 22f)),
+            fontSize = 20,
             fontStyle = FontStyle.Bold,
             normal = { textColor = Color.white }
         };
@@ -264,8 +286,8 @@ public sealed class LevelIntroOverlay : MonoBehaviour
         };
 
         const string dots = "................................................";
-        var rowHeight = Mathf.Clamp(Screen.height * 0.043f, 28f, 36f);
-        var firstRow = panelTop + Mathf.Clamp(Screen.height * 0.145f, 92f, 120f);
+        const float rowHeight = 32f;
+        var firstRow = panelTop + 96f;
         var bindingWidth = Mathf.Min(150f, width * 0.34f);
         var actionWidth = width * 0.50f;
         for (var index = 0; index < actions.Length; index++)
@@ -293,7 +315,7 @@ public sealed class LevelIntroOverlay : MonoBehaviour
         // effect. Calling this at the actual Play Game action makes the
         // clean-surface boundary explicit even when the Editor keeps the
         // previous scene loaded between attempts.
-        BombHazardController.ClearCampaignEndConsequences();
+        BombHazardController.ClearAllConsequencesImmediately();
         LevelProgression.BeginNewGame();
         Time.timeScale = 1f;
     }

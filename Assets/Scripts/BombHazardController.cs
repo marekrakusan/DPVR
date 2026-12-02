@@ -161,6 +161,31 @@ public sealed class BombHazardController : MonoBehaviour
     }
 
     /// <summary>
+    /// Stronger version of the campaign cleanup used at the precise instant
+    /// the player starts a new game.  Some Unity Editor configurations retain
+    /// DontSave objects until the end of the current frame; removing them
+    /// immediately here prevents even a one-frame glimpse of an old scorch
+    /// mark on a supposedly fresh yard.
+    /// </summary>
+    public static void ClearAllConsequencesImmediately()
+    {
+        ClearCampaignEndConsequences();
+
+        foreach (var candidate in Resources.FindObjectsOfTypeAll<GameObject>())
+        {
+            if (candidate == null || !candidate.scene.IsValid() || !IsBombEffectObject(candidate))
+            {
+                continue;
+            }
+
+            candidate.SetActive(false);
+            Object.DestroyImmediate(candidate);
+        }
+
+        Object.FindAnyObjectByType<ForkliftController>()?.ClearBombSpeedPenalty();
+    }
+
+    /// <summary>
     /// Drops the two deliberate Level-5 trap strikes onto the loaded truck.
     /// They use the same marker, falling model, sound and impact effect as
     /// every normal bomb, and begin in the same frame: one above the cab and
@@ -1067,7 +1092,7 @@ public sealed class BombHazardController : MonoBehaviour
         // names let us clean only gameplay-created objects, never scene art.
         foreach (var candidate in Resources.FindObjectsOfTypeAll<GameObject>())
         {
-            if (candidate == null || !candidate.scene.IsValid() || !IsBombEffectRoot(candidate.name))
+            if (candidate == null || !candidate.scene.IsValid() || !IsBombEffectObject(candidate))
             {
                 continue;
             }
@@ -1083,12 +1108,39 @@ public sealed class BombHazardController : MonoBehaviour
     private static bool IsBombEffectRoot(string objectName)
     {
         return objectName == "Runtime_Bomb_Hazards" ||
-               objectName == "Bomb_Impact_Target" ||
-               objectName == "Falling_Bomb" ||
-               objectName == "Bomb_Impact_Explosion" ||
-               objectName == "Bomb_Scorch_8_Point" ||
-               objectName == "Bomb_Speed_Penalty" ||
+               objectName.StartsWith("Bomb_", System.StringComparison.Ordinal) ||
+               objectName.StartsWith("Falling_Bomb", System.StringComparison.Ordinal) ||
                objectName.StartsWith("Level5_Lure_Truck_", System.StringComparison.Ordinal);
+    }
+
+    private static bool IsBombEffectObject(GameObject candidate)
+    {
+        if (IsBombEffectRoot(candidate.name))
+        {
+            return true;
+        }
+
+        // Older retained Play sessions can preserve the irregular scorch
+        // mesh while dropping or changing the parent object's name.  The
+        // generated mesh itself is always marked DontSave, unlike authored
+        // factory geometry, so this recognises and clears that residue too.
+        var filter = candidate.GetComponent<MeshFilter>();
+        if (filter != null && filter.sharedMesh != null &&
+            (filter.sharedMesh.hideFlags & HideFlags.DontSave) != 0 &&
+            filter.sharedMesh.name.IndexOf("Scorch", System.StringComparison.OrdinalIgnoreCase) >= 0)
+        {
+            return true;
+        }
+
+        for (var parent = candidate.transform.parent; parent != null; parent = parent.parent)
+        {
+            if (IsBombEffectRoot(parent.gameObject.name))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void ShowSpeedPenaltySign()
