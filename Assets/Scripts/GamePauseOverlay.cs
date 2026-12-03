@@ -83,6 +83,7 @@ public sealed class GamePauseOverlay : MonoBehaviour
         IsPaused = false;
         Time.timeScale = 1f;
         LevelProgression.RegisterManualRestart();
+        LevelFiveExteriorCameraController.ResetExteriorView();
         SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
     }
 

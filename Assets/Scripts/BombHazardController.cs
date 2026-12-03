@@ -173,7 +173,7 @@ public sealed class BombHazardController : MonoBehaviour
 
         foreach (var candidate in Resources.FindObjectsOfTypeAll<GameObject>())
         {
-            if (candidate == null || !candidate.scene.IsValid() || !IsBombEffectObject(candidate))
+            if (candidate == null || !IsBombEffectObject(candidate))
             {
                 continue;
             }
@@ -320,6 +320,15 @@ public sealed class BombHazardController : MonoBehaviour
         }
 
         if (coordinator != null) coordinator.PackageArrived -= OnPackageArrived;
+        // A restart can interrupt a bomb coroutine before it removes its
+        // marker or flash. Keep the scorch marks, but remove these temporary
+        // visuals immediately so they cannot remain on the roof.
+        foreach (var effect in activeEffects)
+        {
+            if (effect == null || !IsTransientBombEffect(effect)) continue;
+            effect.SetActive(false);
+            Destroy(effect);
+        }
         DestroyRuntimeObject(fallingWhistleClip);
         DestroyRuntimeObject(explosionClip);
         DestroyRuntimeObject(bombMaterial);
@@ -1092,7 +1101,7 @@ public sealed class BombHazardController : MonoBehaviour
         // names let us clean only gameplay-created objects, never scene art.
         foreach (var candidate in Resources.FindObjectsOfTypeAll<GameObject>())
         {
-            if (candidate == null || !candidate.scene.IsValid() || !IsBombEffectObject(candidate))
+            if (candidate == null || !IsBombEffectObject(candidate))
             {
                 continue;
             }
@@ -1105,6 +1114,43 @@ public sealed class BombHazardController : MonoBehaviour
         }
     }
 
+    private static bool IsTransientBombEffect(GameObject candidate)
+    {
+        return candidate.name == "Bomb_Impact_Target" ||
+               candidate.name == "Bomb_Impact_Explosion" ||
+               candidate.name == "Falling_Bomb";
+    }
+
+#if UNITY_EDITOR
+    [UnityEditor.InitializeOnLoadMethod]
+    private static void InstallEditorTransientEffectCleanup()
+    {
+        UnityEditor.EditorApplication.playModeStateChanged -= OnEditorPlayModeChanged;
+        UnityEditor.EditorApplication.playModeStateChanged += OnEditorPlayModeChanged;
+        UnityEditor.EditorApplication.delayCall += CleanupEditorTransientEffects;
+    }
+
+    private static void OnEditorPlayModeChanged(UnityEditor.PlayModeStateChange state)
+    {
+        if (state == UnityEditor.PlayModeStateChange.EnteredEditMode)
+            UnityEditor.EditorApplication.delayCall += CleanupEditorTransientEffects;
+    }
+
+    private static void CleanupEditorTransientEffects()
+    {
+        if (UnityEditor.EditorApplication.isPlayingOrWillChangePlaymode) return;
+        foreach (var candidate in Resources.FindObjectsOfTypeAll<GameObject>())
+        {
+            // With scene reload disabled, Unity can retain the transient
+            // root even after it no longer belongs to a valid scene. Only
+            // target runtime-only roots, never persistent project assets.
+            if (candidate == null || UnityEditor.EditorUtility.IsPersistent(candidate) ||
+                (candidate.hideFlags & HideFlags.DontSave) == 0 || !IsTransientBombEffect(candidate)) continue;
+            Object.DestroyImmediate(candidate);
+        }
+    }
+#endif
+
     private static bool IsBombEffectRoot(string objectName)
     {
         return objectName == "Runtime_Bomb_Hazards" ||
@@ -1115,7 +1161,16 @@ public sealed class BombHazardController : MonoBehaviour
 
     private static bool IsBombEffectObject(GameObject candidate)
     {
-        if (IsBombEffectRoot(candidate.name))
+#if UNITY_EDITOR
+        // Resources.FindObjectsOfTypeAll includes prefab assets. Never remove
+        // an asset, even if an artist gave it the same name as an effect.
+        if (UnityEditor.EditorUtility.IsPersistent(candidate)) return false;
+#endif
+        // A retained effect root may no longer belong to a valid scene when
+        // Unity keeps the scene between Play sessions. Its DontSave flag and
+        // distinctive name identify it without touching authored objects.
+        if (IsBombEffectRoot(candidate.name) &&
+            (candidate.hideFlags & HideFlags.DontSave) != 0)
         {
             return true;
         }
@@ -1134,7 +1189,8 @@ public sealed class BombHazardController : MonoBehaviour
 
         for (var parent = candidate.transform.parent; parent != null; parent = parent.parent)
         {
-            if (IsBombEffectRoot(parent.gameObject.name))
+            if (IsBombEffectRoot(parent.gameObject.name) &&
+                (parent.gameObject.hideFlags & HideFlags.DontSave) != 0)
             {
                 return true;
             }

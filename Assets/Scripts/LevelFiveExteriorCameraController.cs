@@ -14,10 +14,10 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
     private const int LevelNumber = 5;
     private const float GateClearance = 0.35f;
     private const float ExteriorFieldOfView = 56f;
-    // The delivery is intentionally seen from close range, approximately five
+    // The delivery is intentionally seen from close range, approximately four
     // metres above ground. The gate remains on the left of the picture while
     // the east-side fence boundary stays visible on the right.
-    private const float ViewHeight = 5f;
+    private const float ViewHeight = 4f;
     private const float ViewEastOffset = 18f;
     private const float ViewNorthOffset = 16f;
     private const string RearThankYouSignName = "Rear_Wall_Thank_You_Sign";
@@ -35,6 +35,7 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
     private Camera exteriorCamera;
     private Transform exteriorTruck;
     private bool exteriorViewActive;
+    private bool forkliftWasInsideGate;
     private GameObject rearThankYouSign;
     private Material rearThankYouSignMaterial;
 
@@ -69,6 +70,9 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
         var orphanedCamera = GameObject.Find("Level5_Exterior_Delivery_Camera");
         if (orphanedCamera != null)
         {
+            var camera = orphanedCamera.GetComponent<Camera>();
+            if (camera != null) camera.enabled = false;
+            orphanedCamera.tag = "Untagged";
             Object.Destroy(orphanedCamera);
         }
 
@@ -183,11 +187,29 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
             return;
         }
 
-        // The view changes only after an actual pallet load leaves the yard.
-        // An empty forklift driving near the doorway therefore keeps the
-        // established player view.
+        // Arm the transition only after seeing the current player inside the
+        // yard. Catching a box can never turn an old outside position into a
+        // camera switch: the loaded forklift must actually cross the gate.
+        var gate = deliveryTruck.gate;
+        var position = forklift.transform.position;
+        var inside = position.z <= gate.position.z + GateClearance;
+        if (inside)
+        {
+            forkliftWasInsideGate = true;
+            return;
+        }
+
+        if (!forkliftWasInsideGate)
+        {
+            return;
+        }
+        forkliftWasInsideGate = false;
+
+        // The gate is centred in the rear wall; do not switch for positions
+        // beyond that wall which are not reached through the actual opening.
+        var halfGateWidth = Mathf.Abs(gate.lossyScale.x) * 0.5f;
         if (forkliftLoad.LoadedPackageCount <= 0 ||
-            forklift.transform.position.z <= deliveryTruck.gate.position.z + GateClearance)
+            Mathf.Abs(position.x - gate.position.x) > halfGateWidth + 0.5f)
         {
             return;
         }
@@ -198,21 +220,36 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
 
     private void ResolveReferences()
     {
-        if (deliveryTruck == null)
+        var scene = SceneManager.GetActiveScene();
+        if (deliveryTruck != null && deliveryTruck.gameObject.scene == scene &&
+            forkliftLoad != null && deliveryTruck.forkliftLoad == forkliftLoad &&
+            forkliftLoad.isActiveAndEnabled && forklift != null &&
+            forklift.isActiveAndEnabled && forklift.gameObject == forkliftLoad.gameObject)
         {
-            deliveryTruck = Object.FindAnyObjectByType<DeliveryTruckController>();
+            return;
         }
 
-        if (forkliftLoad == null)
+        deliveryTruck = null;
+        forkliftLoad = null;
+        forklift = null;
+        forkliftWasInsideGate = false;
+        foreach (var candidate in Object.FindObjectsByType<DeliveryTruckController>())
         {
-            forkliftLoad = deliveryTruck != null && deliveryTruck.forkliftLoad != null
-                ? deliveryTruck.forkliftLoad
-                : Object.FindAnyObjectByType<ForkliftLoadArea>();
-        }
-
-        if (forklift == null)
-        {
-            forklift = Object.FindAnyObjectByType<ForkliftController>();
+            if (candidate == null || candidate.gameObject.scene != scene ||
+                !candidate.isActiveAndEnabled || candidate.forkliftLoad == null ||
+                !candidate.forkliftLoad.isActiveAndEnabled || candidate.gate == null)
+            {
+                continue;
+            }
+            var player = candidate.forkliftLoad.GetComponent<ForkliftController>();
+            if (player == null || !player.isActiveAndEnabled || player.gameObject.scene != scene)
+            {
+                continue;
+            }
+            deliveryTruck = candidate;
+            forkliftLoad = candidate.forkliftLoad;
+            forklift = player;
+            break;
         }
     }
 
@@ -314,11 +351,11 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
         // sign follows manually adjusted building dimensions and position.
         var markedWall = GameObject.Find("Gate_Wall_Right");
         var markedRenderer = markedWall != null ? markedWall.GetComponent<Renderer>() : null;
-        var signPosition = new Vector3(11.6f, 6.4f, 25.035f);
+        var signPosition = new Vector3(11.6f, 7.4f, 25.035f);
         if (markedRenderer != null)
         {
             var bounds = markedRenderer.bounds;
-            signPosition = new Vector3(bounds.center.x, bounds.center.y + bounds.size.y * 0.10f + 1f, bounds.max.z + 0.035f);
+            signPosition = new Vector3(bounds.center.x, bounds.center.y + bounds.size.y * 0.10f + 2f, bounds.max.z + 0.035f);
         }
         rearThankYouSign.transform.SetPositionAndRotation(
             signPosition,
@@ -364,7 +401,11 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
 
     private void DestroyRearThankYouSign()
     {
-        DestroyOrphanedRearThankYouSigns(null);
+        if (rearThankYouSign != null)
+        {
+            rearThankYouSign.SetActive(false);
+            Destroy(rearThankYouSign);
+        }
         rearThankYouSign = null;
         if (rearThankYouSignMaterial != null)
         {
@@ -377,8 +418,16 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
     {
         foreach (var candidate in Resources.FindObjectsOfTypeAll<GameObject>())
         {
-            if (candidate == null || candidate == except ||
-                candidate.name != RearThankYouSignName || !candidate.scene.IsValid())
+            if (candidate == null || candidate == except || !candidate.scene.IsValid())
+            {
+                continue;
+            }
+
+            // An interrupted Play session can leave the text child behind
+            // independently of its temporary parent when scene reload is off.
+            var text = candidate.name == "Thank_You_Text" ? candidate.GetComponent<TextMesh>() : null;
+            if (candidate.name != RearThankYouSignName &&
+                (text == null || text.text != "Thank you\nfor playing my game"))
             {
                 continue;
             }
@@ -393,6 +442,10 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
         exteriorViewActive = false;
         if (exteriorCamera != null)
         {
+            // Destroy is deferred until the end of the frame. Stop this
+            // camera being selected as Camera.main during the scene reload.
+            exteriorCamera.enabled = false;
+            exteriorCamera.gameObject.tag = "Untagged";
             Destroy(exteriorCamera.gameObject);
             exteriorCamera = null;
         }

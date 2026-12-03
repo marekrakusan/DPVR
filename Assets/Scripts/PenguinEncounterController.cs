@@ -91,7 +91,6 @@ public sealed class PenguinEncounterController : MonoBehaviour
     private Vector3 descentStart;
     private Vector3 groundedRootPosition;
     private Vector3 boardStart;
-    private Vector3 boardOffset;
     private Vector3 escapeDestination;
     private Vector3 escapeFootPosition;
     private Vector3 escapeJumpStart;
@@ -372,8 +371,6 @@ public sealed class PenguinEncounterController : MonoBehaviour
         if (forklift == null || penguin == null) { state = State.Finished; return; }
 
         boardStart = penguin.transform.position;
-        var pivot = aPillarAnchor != null ? aPillarAnchor : forklift.transform;
-        boardOffset = GetBoardingOffset(boardStart, pivot.position, -forklift.transform.forward);
         var seat = driverSeatAnchor != null ? driverSeatAnchor : forklift.transform;
         var seatedRotation = GetSeatedPenguinRotation(seat);
         // Begin precisely opposite to the final driving direction. Apply
@@ -391,9 +388,8 @@ public sealed class PenguinEncounterController : MonoBehaviour
         stateElapsed += Time.deltaTime;
         var progress = Mathf.Clamp01(stateElapsed / boardingDuration);
         var smooth = Mathf.SmoothStep(0f, 1f, progress);
-        var pivot = aPillarAnchor != null ? aPillarAnchor : forklift.transform;
         var seat = driverSeatAnchor != null ? driverSeatAnchor : forklift.transform;
-        penguin.transform.position = GetBoardingPosition(boardStart, pivot.position, seat.position, boardOffset, smooth);
+        penguin.transform.position = GetBoardingPosition(boardStart, GetLeftFrontPillarPosition(), seat.position, forklift.transform, smooth);
         // An explicit yaw avoids Quaternion.Slerp choosing an arbitrary
         // axis for an exact 180° turn; the model can never roll onto its side.
         penguin.transform.rotation = Quaternion.AngleAxis(180f * (1f - smooth), Vector3.up) *
@@ -906,9 +902,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
         }
 
         var seat = driverSeatAnchor != null ? driverSeatAnchor : forklift.transform;
-        var pivot = aPillarAnchor != null ? aPillarAnchor : forklift.transform;
         var startPosition = bonusPenguin.transform.position;
-        var boardOffset = GetBoardingOffset(startPosition, pivot.position, -forklift.transform.forward);
         var seatSideOffset = (packageOrdinal & 1) == 0 ? 0.18f : -0.18f;
         // Keep each extra penguin close to the steering wheel and let the
         // seat's own orientation determine the final, upright pose.
@@ -924,7 +918,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
             elapsed += Time.deltaTime;
             var progress = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / boardingDuration));
             var targetPosition = seat.TransformPoint(targetLocalPosition);
-            var position = GetBoardingPosition(startPosition, pivot.position, targetPosition, boardOffset, progress);
+            var position = GetBoardingPosition(startPosition, GetLeftFrontPillarPosition(), targetPosition, forklift.transform, progress);
             var rotation = Quaternion.AngleAxis(180f * (1f - progress), Vector3.up) *
                            GetSeatedPenguinRotation(seat, baseRotation);
             bonusPenguin.transform.SetPositionAndRotation(position, rotation);
@@ -944,30 +938,47 @@ public sealed class PenguinEncounterController : MonoBehaviour
         ShowSpeedBonusSign();
     }
 
-    private static Vector3 GetBoardingOffset(Vector3 start, Vector3 pillar, Vector3 fallback)
+    private Vector3 GetLeftFrontPillarPosition()
     {
-        var offset = start - pillar;
-        offset.y = 0f;
-        fallback.y = 0f;
-        if (offset.sqrMagnitude < 0.04f)
-            offset = fallback.sqrMagnitude > 0.0001f ? fallback.normalized * 0.75f : Vector3.back * 0.75f;
-        return offset;
+        // The forklift's forks face local -Z; its left side is therefore +X.
+        // The scene's existing A-pillar anchor is on the other side. Mirror
+        // its lateral coordinate, preserving its user-adjusted height/depth.
+        var local = aPillarAnchor != null
+            ? forklift.transform.InverseTransformPoint(aPillarAnchor.position)
+            : new Vector3(0.45f, 1.58f, -0.3f);
+        local.x = Mathf.Max(0.1f, Mathf.Abs(local.x));
+        return forklift.transform.TransformPoint(local);
     }
 
-    private static Vector3 GetBoardingPosition(Vector3 start, Vector3 pillar, Vector3 seat, Vector3 offset, float progress)
+    private static Vector3 GetBoardingPosition(Vector3 start, Vector3 pillar, Vector3 seat, Transform forkliftTransform, float progress)
     {
-        // Restore the wrap around the front pillar. A catch at the fork tips
-        // first approaches a bounded orbit so it cannot swing behind the cab.
-        const float maxOrbitRadius = 1.5f;
-        var approach = offset.magnitude > maxOrbitRadius ? 0.2f : 0f;
-        var orbitProgress = Mathf.Clamp01((progress - approach) / (1f - approach));
-        var radius = Mathf.Lerp(Mathf.Clamp(offset.magnitude, 0.28f, maxOrbitRadius), 0.22f, orbitProgress);
-        var direction = Quaternion.AngleAxis(-205f * orbitProgress, Vector3.up) * offset.normalized;
-        var arcPosition = pillar + direction * radius;
-        arcPosition.y = Mathf.Lerp(start.y, seat.y + 0.16f, orbitProgress) + Mathf.Sin(orbitProgress * Mathf.PI) * 0.60f;
-        if (approach > 0f && progress < approach)
-            return Vector3.Lerp(start, arcPosition, Mathf.SmoothStep(0f, 1f, progress / approach));
-        return Vector3.Lerp(arcPosition, seat, orbitProgress * orbitProgress);
+        // Approach the outside of the left pillar first, visibly swing around
+        // its front, then move the short remaining distance into the seat.
+        // Using a fixed side and radius keeps the same path for a catch by the
+        // body or by the tips of the forks, and for all bonus penguins.
+        const float radius = 0.55f;
+        const float approachEnd = 0.30f;
+        const float orbitEnd = 0.86f;
+        var outside = forkliftTransform.right * radius;
+        Vector3 position;
+        if (progress < approachEnd)
+        {
+            var t = Mathf.SmoothStep(0f, 1f, progress / approachEnd);
+            position = Vector3.Lerp(start, pillar + outside, t);
+        }
+        else if (progress < orbitEnd)
+        {
+            var t = Mathf.SmoothStep(0f, 1f, (progress - approachEnd) / (orbitEnd - approachEnd));
+            position = pillar + Quaternion.AngleAxis(190f * t, Vector3.up) * outside;
+        }
+        else
+        {
+            var t = Mathf.SmoothStep(0f, 1f, (progress - orbitEnd) / (1f - orbitEnd));
+            var orbitExit = pillar + Quaternion.AngleAxis(190f, Vector3.up) * outside;
+            position = Vector3.Lerp(orbitExit, seat, t);
+        }
+        position.y = Mathf.Lerp(start.y, seat.y, progress) + Mathf.Sin(progress * Mathf.PI) * 0.45f;
+        return position;
     }
 
     private IEnumerator EscapeLevelFiveBonusPenguin(GameObject bonusPenguin, Vector3 groundedPosition, Quaternion baseRotation)

@@ -47,6 +47,8 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
     private bool externalTruckDeparting;
     private bool lureFailureStarted;
     private Material lureScorchMaterial;
+    private Bounds externalCargoLocalBounds;
+    private bool hasExternalCargoLocalBounds;
 
     /// <summary>
     /// The delivery controller calls this only while it is waiting beside the
@@ -203,18 +205,20 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
 
     private bool UpdateExternalTruckLoading()
     {
-        if (externalTruckRoot == null || forkliftLoad == null)
+        if (externalTruckRoot == null)
         {
             return false;
         }
 
-        // Once either Level-5 ending has started, prevent the ordinary truck
-        // controller from taking a second transfer or a departure route.
+        // Preserve the loading reference while the transfer coroutine has
+        // temporarily disabled the forklift controller.
         if (lureFailureStarted || externalDeliveryComplete || externalTransferInProgress)
         {
             return true;
         }
 
+        ResolveCurrentForklift();
+        if (forkliftLoad == null) return false;
         if (forkliftLoad.LoadedPackageCount <= 0 || externalLoadingPoint == null)
         {
             return false;
@@ -228,10 +232,12 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
             return false;
         }
 
-        var distance = HorizontalDistance(
-            forkliftLoad.loadAnchor != null ? forkliftLoad.loadAnchor.position : forkliftLoad.transform.position,
-            externalLoadingPoint.position);
-        if (distance > ExternalLiftDistance)
+        var anchorPosition = forkliftLoad.loadAnchor != null
+            ? forkliftLoad.loadAnchor.position : forkliftLoad.transform.position;
+        // Measure from the entire real cargo bed instead of one fixed marker.
+        // This respects the user's model scale and works along its whole side.
+        var distance = DistanceToExternalCargo(anchorPosition, out var onLoadingSide);
+        if (!onLoadingSide || distance > ExternalLiftDistance)
         {
             SetExternalCargoPresentation(true);
             return false;
@@ -314,6 +320,11 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         }
 
         var destination = GetNorthAccessRoadEnd(roadDirection, externalTruckRoot.position);
+        var truckRenderers = externalTruckVisual != null
+            ? externalTruckVisual.GetComponentsInChildren<Renderer>(true)
+            : System.Array.Empty<Renderer>();
+        var buildingCorner = GetBuildingCornerProjection(roadDirection, externalTruckRoot.position);
+        var fadeStarted = false;
         FactoryAudioController.SetTruckMotion(TruckMotion.Forward);
         while (externalTruckRoot != null &&
                Vector3.SqrMagnitude(externalTruckRoot.position - destination) > 0.01f)
@@ -322,10 +333,53 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
                 externalTruckRoot.position,
                 destination,
                 ExternalTruckDepartureSpeed * Time.deltaTime);
+            if (!fadeStarted && HasTruckClearedCorner(truckRenderers, roadDirection, buildingCorner))
+            {
+                fadeStarted = true;
+                decoyTruck?.outcomeOverlay?.BeginFinalFade();
+            }
             yield return null;
         }
 
         FactoryAudioController.StopTruckMotion();
+    }
+
+    private static float GetBuildingCornerProjection(Vector3 direction, Vector3 start)
+    {
+        var projectedCorner = float.NegativeInfinity;
+        foreach (var wallName in new[] { "Gate_Wall_Left", "Gate_Wall_Right" })
+        {
+            var wall = GameObject.Find(wallName);
+            var renderer = wall != null ? wall.GetComponent<Renderer>() : null;
+            if (renderer == null) continue;
+            var bounds = renderer.bounds;
+            var extent = Vector3.Dot(bounds.extents, new Vector3(
+                Mathf.Abs(direction.x), Mathf.Abs(direction.y), Mathf.Abs(direction.z)));
+            projectedCorner = Mathf.Max(projectedCorner, Vector3.Dot(bounds.center, direction) + extent);
+        }
+
+        // A custom scene without the named walls still gets a gradual ending
+        // after the truck has travelled a short distance along the road.
+        return float.IsNegativeInfinity(projectedCorner)
+            ? Vector3.Dot(start, direction) + 10f
+            : projectedCorner;
+    }
+
+    private bool HasTruckClearedCorner(Renderer[] renderers, Vector3 direction, float corner)
+    {
+        var trailingEdge = float.PositiveInfinity;
+        var absoluteDirection = new Vector3(Mathf.Abs(direction.x), Mathf.Abs(direction.y), Mathf.Abs(direction.z));
+        foreach (var renderer in renderers)
+        {
+            if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy) continue;
+            var bounds = renderer.bounds;
+            trailingEdge = Mathf.Min(trailingEdge,
+                Vector3.Dot(bounds.center, direction) - Vector3.Dot(bounds.extents, absoluteDirection));
+        }
+
+        if (float.IsPositiveInfinity(trailingEdge))
+            trailingEdge = Vector3.Dot(externalTruckRoot.position, direction);
+        return trailingEdge >= corner;
     }
 
     private IEnumerator LureTruckFailureRoutine()
@@ -442,17 +496,16 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
             "Level5_External_Truck_Loading_Point",
             decoyTruck.loadingPoint,
             new Vector3(1.4f, 0.48f, 1.15f));
-        // The truck faces local -Z. Its right-hand side is therefore local
-        // +X, which becomes world +Z after the truck's 90-degree placement.
-        // Always enforce this authored point rather than inheriting a stale
-        // loading marker from the travelling decoy.
-        externalLoadingPoint.localPosition = new Vector3(1.80f, 0.48f, 1.15f);
+        // The cab faces local -Z, so its right-hand side is local -X. With
+        // the truck's yaw this is the side visible in the exterior camera.
+        externalLoadingPoint.localPosition = new Vector3(-1.80f, 0.48f, 1.15f);
         externalLoadingPoint.localRotation = Quaternion.identity;
         externalLoadingPoint.localScale = Vector3.one;
 
         CopyTruckCollider();
         CreateExternalLoadingZone();
         CacheExternalCargoPresentation();
+        CacheExternalCargoLocalBounds();
         SetExternalCargoPresentation(true);
     }
 
@@ -490,7 +543,9 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
     {
         foreach (var candidate in Resources.FindObjectsOfTypeAll<GameObject>())
         {
-            if (candidate == null || !candidate.scene.IsValid() ||
+            // Runtime roots can outlive a scene when reload is disabled;
+            // their Scene may already be invalid even while still rendered.
+            if (candidate == null || IsPersistentProjectAsset(candidate) ||
                 (!MatchesExternalTruckName(candidate.name, "Level5_External_Parking_Truck") &&
                  !MatchesExternalTruckName(candidate.name, "Level5_External_Truck_Visual")) ||
                 (keep != null && (candidate.transform == keep || candidate.transform.IsChildOf(keep))))
@@ -512,6 +567,28 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
                objectName.StartsWith(baseName + "(Clone)", System.StringComparison.Ordinal);
     }
 
+    private static bool IsPersistentProjectAsset(Object candidate)
+    {
+#if UNITY_EDITOR
+        return UnityEditor.EditorUtility.IsPersistent(candidate);
+#else
+        return false;
+#endif
+    }
+
+    private static bool IsKnownRuntimeTruckHierarchy(Transform candidate)
+    {
+        for (var current = candidate; current != null; current = current.parent)
+        {
+            if (MatchesExternalTruckName(current.name, "Level5_External_Parking_Truck") ||
+                MatchesExternalTruckName(current.name, "Level5_External_Truck_Visual") ||
+                ((current.gameObject.hideFlags & HideFlags.DontSave) != 0 &&
+                 current.name.StartsWith("Runtime_Level5_Truck_Scenario", System.StringComparison.Ordinal)))
+                return true;
+        }
+        return false;
+    }
+
     private void HideStrayTruckMeshesNearParking(Transform keep)
     {
         if (decoyTruck == null || decoyTruck.truckVisual == null) return;
@@ -528,9 +605,13 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         var parking = GetExteriorLoadingPosition();
         foreach (var filter in Resources.FindObjectsOfTypeAll<MeshFilter>())
         {
-            if (filter == null || !filter.gameObject.scene.IsValid() ||
-                filter.gameObject.scene != decoyTruck.gameObject.scene ||
+            if (filter == null || IsPersistentProjectAsset(filter.gameObject) ||
                 filter.sharedMesh == null || !truckMeshes.Contains(filter.sharedMesh)) continue;
+            var filterScene = filter.gameObject.scene;
+            // An invalid-scene object is eligible only inside a recognised
+            // generated truck hierarchy; never touch authored scene geometry.
+            if (filterScene.IsValid() ? filterScene != decoyTruck.gameObject.scene
+                                      : !IsKnownRuntimeTruckHierarchy(filter.transform)) continue;
 
             var candidate = filter.transform;
             if (candidate == decoyTruck.transform || candidate.IsChildOf(decoyTruck.transform) ||
@@ -610,6 +691,76 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         }
     }
 
+    private void ResolveCurrentForklift()
+    {
+        var scene = SceneManager.GetActiveScene();
+        if (forkliftLoad != null && forkliftLoad.isActiveAndEnabled &&
+            forkliftLoad.gameObject.scene == scene)
+        {
+            var current = forkliftLoad.GetComponent<ForkliftController>();
+            if (current != null && current.isActiveAndEnabled) return;
+        }
+
+        forkliftLoad = null;
+        foreach (var area in Object.FindObjectsByType<ForkliftLoadArea>())
+        {
+            if (area == null || !area.isActiveAndEnabled || area.gameObject.scene != scene) continue;
+            var controller = area.GetComponent<ForkliftController>();
+            if (controller != null && controller.isActiveAndEnabled)
+            {
+                forkliftLoad = area;
+                break;
+            }
+        }
+    }
+
+    private void CacheExternalCargoLocalBounds()
+    {
+        hasExternalCargoLocalBounds = false;
+        foreach (var part in externalCargoPresentation)
+        {
+            if (part == null) continue;
+            foreach (var renderer in part.GetComponentsInChildren<Renderer>(true))
+            {
+                var bounds = renderer.localBounds;
+                if (bounds.size.sqrMagnitude < 0.0001f) continue;
+                for (var i = 0; i < 8; i++)
+                {
+                    var corner = bounds.center + Vector3.Scale(bounds.extents, new Vector3(
+                        (i & 1) == 0 ? -1f : 1f,
+                        (i & 2) == 0 ? -1f : 1f,
+                        (i & 4) == 0 ? -1f : 1f));
+                    var point = externalTruckRoot.InverseTransformPoint(renderer.transform.TransformPoint(corner));
+                    if (!hasExternalCargoLocalBounds)
+                    {
+                        externalCargoLocalBounds = new Bounds(point, Vector3.zero);
+                        hasExternalCargoLocalBounds = true;
+                    }
+                    else externalCargoLocalBounds.Encapsulate(point);
+                }
+            }
+        }
+    }
+
+    private float DistanceToExternalCargo(Vector3 worldPoint, out bool onLoadingSide)
+    {
+        if (!hasExternalCargoLocalBounds)
+        {
+            // Fallback for an intentionally stripped-down truck model.
+            onLoadingSide = externalTruckRoot.InverseTransformPoint(worldPoint).x <= 0.2f;
+            return HorizontalDistance(worldPoint, externalLoadingPoint.position);
+        }
+
+        var local = externalTruckRoot.InverseTransformPoint(worldPoint);
+        // Local -X is the truck's right side when its front faces local -Z.
+        onLoadingSide = local.x <= externalCargoLocalBounds.center.x + 0.2f;
+        var closest = new Vector3(
+            Mathf.Clamp(local.x, externalCargoLocalBounds.min.x, externalCargoLocalBounds.max.x),
+            local.y,
+            Mathf.Clamp(local.z, externalCargoLocalBounds.min.z, externalCargoLocalBounds.max.z));
+        return HorizontalDistance(worldPoint, externalTruckRoot.TransformPoint(closest));
+    }
+
     private void SetExternalCargoPresentation(bool visible)
     {
         foreach (var part in externalCargoPresentation)
@@ -686,7 +837,7 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
 
         externalLoadingZone = new GameObject("Level5_External_Truck_Loading_Zone").transform;
         externalLoadingZone.SetParent(externalTruckRoot, false);
-        externalLoadingZone.localPosition = new Vector3(1.80f, 0.018f, 1.15f);
+        externalLoadingZone.localPosition = new Vector3(-1.80f, 0.018f, 1.15f);
         externalLoadingZone.localRotation = Quaternion.identity;
         externalLoadingZone.gameObject.hideFlags = HideFlags.DontSave;
 

@@ -39,6 +39,12 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
     private int roundScore;
     private string playerName = string.Empty;
     private bool scoreFieldFocused;
+    private float finalFadeStartedAt = -1f;
+
+    // Applied only to the 3D world after the departing final truck has
+    // cleared the building. Score entry and menus stay above this layer.
+    private const float FinalFadeDuration = 4f;
+    private const float FinalFadeOpacity = 0.94f;
 
     public static bool IsEnteringScore { get; private set; }
 
@@ -51,6 +57,7 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
 
     public void ShowResult(bool completed, int score = 0)
     {
+        finalFadeStartedAt = -1f;
         roundScore = Mathf.Max(0, score);
         LevelProgression.RecordRoundScore(roundScore);
         if (completed)
@@ -78,6 +85,7 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
     /// </summary>
     public void ShowFinalCompletionScoreEntry(int score)
     {
+        finalFadeStartedAt = -1f;
         roundScore = Mathf.Max(0, score);
         LevelProgression.RecordRoundScore(roundScore);
         LevelProgression.ClearFailedAttemptsForCurrentLevel();
@@ -87,6 +95,15 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
         stateStartedAt = Time.time;
         IsEnteringScore = state == OutcomeState.FinalScoreEntry;
         scoreFieldFocused = false;
+    }
+
+    public void BeginFinalFade()
+    {
+        if (finalFadeStartedAt < 0f &&
+            (state == OutcomeState.FinalScoreEntry || state == OutcomeState.FinalCompletedNoScore))
+        {
+            finalFadeStartedAt = Time.time;
+        }
     }
 
     private void Update()
@@ -144,6 +161,7 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
 
     private static void RestartCurrentLevel()
     {
+        LevelFiveExteriorCameraController.ResetExteriorView();
         SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
     }
 
@@ -165,10 +183,28 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
         SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
     }
 
-    private void OnDisable() => IsEnteringScore = false;
+    private void OnDisable()
+    {
+        IsEnteringScore = false;
+        finalFadeStartedAt = -1f;
+    }
 
     private void OnGUI()
     {
+        // Higher GUI depths render first. This darkens the scene underneath
+        // all menus; the result labels below are drawn after the dark layer.
+        if (finalFadeStartedAt >= 0f &&
+            (state == OutcomeState.FinalScoreEntry || state == OutcomeState.FinalCompletedNoScore))
+        {
+            var previousDepth = GUI.depth;
+            GUI.depth = 10;
+            var progress = Mathf.Clamp01((Time.time - finalFadeStartedAt) / FinalFadeDuration);
+            var previousColor = GUI.color;
+            GUI.color = new Color(0f, 0f, 0f, Mathf.SmoothStep(0f, FinalFadeOpacity, progress));
+            GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), Texture2D.whiteTexture);
+            GUI.color = previousColor;
+            GUI.depth = previousDepth;
+        }
         // Avoid layering a level result underneath the pause menu. The
         // result state remains intact and returns as soon as the user resumes.
         if (state == OutcomeState.Hidden || GamePauseOverlay.IsPaused)
@@ -201,6 +237,7 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
         };
 
         var headlineRect = new Rect(centreX - width * 0.5f, centreY - 44f, width, 88f);
+        var finalHeadlineRect = new Rect(centreX - width * 0.5f, Mathf.Max(8f, Screen.height * 0.025f), width, 88f);
         var actionRect = new Rect(centreX - 135f, headlineRect.y + 86f, 270f, 48f);
         switch (state)
         {
@@ -240,8 +277,8 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
             case OutcomeState.FinalScoreEntry:
             {
                 GUI.Label(
-                    headlineRect,
-                    state == OutcomeState.FinalScoreEntry ? completedLabel : gameOverLabel,
+                    state == OutcomeState.FinalScoreEntry ? finalHeadlineRect : headlineRect,
+                    state == OutcomeState.FinalScoreEntry ? "Game completed" : gameOverLabel,
                     headlineStyle);
                 var prompt = new GUIStyle(restartStyle) { fontSize = Mathf.Max(24, restartStyle.fontSize + 2), fontStyle = FontStyle.Bold };
                 var nameStyle = new GUIStyle(GUI.skin.textField) { alignment = TextAnchor.MiddleCenter, fontSize = Mathf.Max(26, restartStyle.fontSize + 5), fontStyle = FontStyle.Bold, padding = new RectOffset(10, 10, 8, 8) };
@@ -257,7 +294,7 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
                 break;
             }
             case OutcomeState.FinalCompletedNoScore:
-                GUI.Label(headlineRect, completedLabel, headlineStyle);
+                GUI.Label(finalHeadlineRect, "Game completed", headlineStyle);
                 if (GUI.Button(actionRect, "MAIN MENU", buttonStyle))
                 {
                     LevelProgression.ReturnToMainMenu();
