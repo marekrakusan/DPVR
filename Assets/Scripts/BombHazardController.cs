@@ -23,7 +23,7 @@ public sealed class BombHazardController : MonoBehaviour
     // The two deliberate strikes on a fully loaded decoy truck should be
     // immediate punctuation, not another long player-warning sequence.
     private const float LoadedTruckBombLeadTime = 0.20f;
-    private const float LoadedTruckBombFallDuration = 0.55f;
+    private const float LoadedTruckBombFallDuration = BombFallDuration;
     // A strike can clip a wheel, mast or fork tip rather than landing at the
     // transform pivot. Give the entire visible vehicle a modest safety
     // margin so every genuine edge hit costs speed.

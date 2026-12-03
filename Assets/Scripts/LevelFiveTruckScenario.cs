@@ -167,10 +167,13 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
             activeScenario = null;
         }
 
-        // The exterior truck is a standalone DontSave root.  Unlike normal
-        // scene children, it does not disappear automatically if Unity keeps
-        // the scene alive between Play sessions or retries.
-        DestroyExternalParkingTruckRoots(null);
+        // Only clean up the truck owned by this scenario. An older scenario
+        // may be destroyed after a new scene has created its own truck.
+        if (externalTruckRoot != null)
+        {
+            externalTruckRoot.gameObject.SetActive(false);
+            Destroy(externalTruckRoot.gameObject);
+        }
         externalTruckRoot = null;
 
         DestroyRuntimeObject(lureScorchMaterial);
@@ -294,6 +297,11 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
             yield break;
         }
 
+        // A retained visual from an older attempt can survive separately
+        // from its runtime truck root. Clear it immediately before departure
+        // as well, so only the truck carrying the forklift remains visible.
+        DestroyExternalParkingTruckRoots(externalTruckRoot);
+        HideStrayTruckMeshesNearParking(externalTruckRoot);
         externalTruckDeparting = true;
         // The imported truck's cab faces local -Z. It keeps this heading and
         // drives straight along the north access road, taking the whole
@@ -403,12 +411,16 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         // Remove every old copy before creating the one and only truck that
         // will wait outside the gate and eventually drive away.
         DestroyExternalParkingTruckRoots(null);
+        HideStrayTruckMeshesNearParking(null);
         externalTruckRoot = null;
 
         var sourceVisual = decoyTruck.truckVisual;
         CreateExteriorLoadingRoad();
         externalTruckRoot = new GameObject("Level5_External_Parking_Truck").transform;
         externalTruckRoot.gameObject.hideFlags = HideFlags.DontSave;
+        // Tie the duplicate's lifetime to its scenario so a retry cannot
+        // leave a standalone vehicle behind in the previous scene.
+        externalTruckRoot.SetParent(transform, true);
         externalTruckRoot.position = GetExteriorLoadingPosition();
         // The cab faces local -Z. This places its accessible cargo side toward
         // the approach from the gate while it sits lengthwise on the road.
@@ -478,8 +490,10 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
     {
         foreach (var candidate in Resources.FindObjectsOfTypeAll<GameObject>())
         {
-            if (candidate == null || candidate.name != "Level5_External_Parking_Truck" ||
-                !candidate.scene.IsValid() || candidate.transform == keep)
+            if (candidate == null || !candidate.scene.IsValid() ||
+                (!MatchesExternalTruckName(candidate.name, "Level5_External_Parking_Truck") &&
+                 !MatchesExternalTruckName(candidate.name, "Level5_External_Truck_Visual")) ||
+                (keep != null && (candidate.transform == keep || candidate.transform.IsChildOf(keep))))
             {
                 continue;
             }
@@ -488,6 +502,47 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
             // frame in which its deferred Unity destruction is queued.
             candidate.SetActive(false);
             Destroy(candidate);
+        }
+    }
+
+    private static bool MatchesExternalTruckName(string objectName, string baseName)
+    {
+        return objectName == baseName ||
+               objectName.StartsWith(baseName + " (", System.StringComparison.Ordinal) ||
+               objectName.StartsWith(baseName + "(Clone)", System.StringComparison.Ordinal);
+    }
+
+    private void HideStrayTruckMeshesNearParking(Transform keep)
+    {
+        if (decoyTruck == null || decoyTruck.truckVisual == null) return;
+
+        // Old attempts can leave hidden copies with unexpected root names.
+        // Match only the actual FBX meshes near the exterior loading spot;
+        // never touch the original delivery truck or the active exterior one.
+        var truckMeshes = new HashSet<Mesh>();
+        foreach (var filter in decoyTruck.truckVisual.GetComponentsInChildren<MeshFilter>(true))
+        {
+            if (filter.sharedMesh != null) truckMeshes.Add(filter.sharedMesh);
+        }
+
+        var parking = GetExteriorLoadingPosition();
+        foreach (var filter in Resources.FindObjectsOfTypeAll<MeshFilter>())
+        {
+            if (filter == null || !filter.gameObject.scene.IsValid() ||
+                filter.gameObject.scene != decoyTruck.gameObject.scene ||
+                filter.sharedMesh == null || !truckMeshes.Contains(filter.sharedMesh)) continue;
+
+            var candidate = filter.transform;
+            if (candidate == decoyTruck.transform || candidate.IsChildOf(decoyTruck.transform) ||
+                candidate == decoyTruck.truckVisual || candidate.IsChildOf(decoyTruck.truckVisual) ||
+                (keep != null && (candidate == keep || candidate.IsChildOf(keep)))) continue;
+
+            var renderer = filter.GetComponent<Renderer>();
+            if (renderer != null && renderer.enabled &&
+                HorizontalDistance(renderer.bounds.center, parking) <= 8f)
+            {
+                renderer.enabled = false;
+            }
         }
     }
 

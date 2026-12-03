@@ -236,10 +236,18 @@ public sealed class ForkliftLoadArea : MonoBehaviour
     /// </summary>
     public static bool TryCatchFallingPackage(GameObject package, Vector3 dischargePoint)
     {
-        // The yard has one active forklift. FindAny avoids Unity's obsolete
-        // instance-order dependent lookup and is sufficient for this query.
-        var loadArea = UnityEngine.Object.FindAnyObjectByType<ForkliftLoadArea>();
-        return loadArea != null && loadArea.TryCatch(package, dischargePoint);
+        // A forklift carried away by the Level-5 truck can remain in memory
+        // during a scene transition. Only an enabled, player-controlled
+        // forklift in the active scene may catch a new parcel. Check every
+        // eligible footprint instead of choosing an arbitrary stale object.
+        foreach (var loadArea in UnityEngine.Object.FindObjectsByType<ForkliftLoadArea>(FindObjectsSortMode.None))
+        {
+            if (IsCurrentPlayerLoadArea(loadArea) && loadArea.TryCatch(package, dischargePoint))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     /// <summary>
@@ -248,8 +256,26 @@ public sealed class ForkliftLoadArea : MonoBehaviour
     /// </summary>
     public static bool TryCountBoxInPackage(GameObject package)
     {
-        var loadArea = UnityEngine.Object.FindAnyObjectByType<ForkliftLoadArea>();
-        return loadArea != null && loadArea.TryCatchForBoxIn(package);
+        foreach (var loadArea in UnityEngine.Object.FindObjectsByType<ForkliftLoadArea>(FindObjectsSortMode.None))
+        {
+            if (IsCurrentPlayerLoadArea(loadArea) && loadArea.TryCatchForBoxIn(package))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool IsCurrentPlayerLoadArea(ForkliftLoadArea loadArea)
+    {
+        if (loadArea == null || !loadArea.isActiveAndEnabled ||
+            loadArea.gameObject.scene != UnityEngine.SceneManagement.SceneManager.GetActiveScene())
+        {
+            return false;
+        }
+
+        var controller = loadArea.GetComponent<ForkliftController>();
+        return controller != null && controller.isActiveAndEnabled;
     }
 
     /// <summary>

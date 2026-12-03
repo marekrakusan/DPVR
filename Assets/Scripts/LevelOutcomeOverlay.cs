@@ -211,7 +211,7 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
             {
                 GUI.Label(headlineRect, completedLabel, headlineStyle);
                 var nextLabel = LevelProgression.CurrentLevel == 4
-                    ? "Final Level"
+                    ? "FINAL LEVEL"
                     : nextLevelLabel;
                 if (GUI.Button(actionRect, nextLabel, buttonStyle))
                 {

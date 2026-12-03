@@ -309,12 +309,19 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
         {
             hideFlags = HideFlags.DontSave
         };
-        // The north facade of the main hall is at Z = 25.  Put the lettering
-        // just in front of its yellow outside face (toward positive Z), not
-        // inside the wall.  This avoids it being visible through the hall
-        // from the regular yard camera.
+        // The marked part of the rear facade is to the left of the gate as
+        // viewed by the exterior camera. Use the actual wall's bounds so the
+        // sign follows manually adjusted building dimensions and position.
+        var markedWall = GameObject.Find("Gate_Wall_Right");
+        var markedRenderer = markedWall != null ? markedWall.GetComponent<Renderer>() : null;
+        var signPosition = new Vector3(11.6f, 6.4f, 25.035f);
+        if (markedRenderer != null)
+        {
+            var bounds = markedRenderer.bounds;
+            signPosition = new Vector3(bounds.center.x, bounds.center.y + bounds.size.y * 0.10f + 1f, bounds.max.z + 0.035f);
+        }
         rearThankYouSign.transform.SetPositionAndRotation(
-            new Vector3(0f, 5.75f, 25.34f),
+            signPosition,
             Quaternion.Euler(0f, 180f, 0f));
 
         var textObject = new GameObject("Thank_You_Text")
@@ -323,13 +330,13 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
         };
         textObject.transform.SetParent(rearThankYouSign.transform, false);
         // Local -Z is the exterior side after the root's 180-degree yaw.
-        textObject.transform.localPosition = Vector3.back * 0.035f;
+        textObject.transform.localPosition = Vector3.zero;
         var text = textObject.AddComponent<TextMesh>();
         text.text = "Thank you\nfor playing my game";
         text.anchor = TextAnchor.MiddleCenter;
         text.alignment = TextAlignment.Center;
         text.fontSize = 82;
-        text.characterSize = 0.135f;
+        text.characterSize = 0.165f;
         text.fontStyle = FontStyle.Bold;
         text.lineSpacing = 0.78f;
         text.color = Color.black;
@@ -337,6 +344,19 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
         var textRenderer = textObject.GetComponent<MeshRenderer>();
         if (textRenderer != null)
         {
+            // TextMesh's default GUI shader can draw through walls. Keep the
+            // font atlas but use a depth-tested material so opaque geometry
+            // correctly hides the lettering from the yard and other views.
+            var depthShader = Resources.Load<Shader>("DepthTestedText");
+            if (depthShader != null && textRenderer.sharedMaterial != null)
+            {
+                rearThankYouSignMaterial = new Material(textRenderer.sharedMaterial)
+                {
+                    hideFlags = HideFlags.DontSave,
+                    shader = depthShader
+                };
+                textRenderer.sharedMaterial = rearThankYouSignMaterial;
+            }
             textRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             textRenderer.receiveShadows = false;
         }

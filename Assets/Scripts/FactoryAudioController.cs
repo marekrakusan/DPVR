@@ -27,7 +27,7 @@ public sealed class FactoryAudioController : MonoBehaviour
     // The scene already serializes the public engine volume. Keep a stronger
     // runtime gain here so older saved scenes receive the fuller, louder
     // diesel mix too, without overwriting the user's Inspector setting.
-    private const float ForwardEngineGain = 1.9f;
+    private const float ForwardEngineGain = 2.5f;
     // Preserve a low, loaded-diesel character even at the higher gain; it
     // should read as a work truck rather than a small petrol car.
     private const float ForwardEnginePitch = 0.95f;
@@ -304,7 +304,9 @@ public sealed class FactoryAudioController : MonoBehaviour
 
     private float GetForwardTruckEngineVolume()
     {
-        return Mathf.Clamp01(truckEngineVolume * ForwardEngineGain * truckDepartureVolumeMultiplier);
+        // Clamp the near-field level before applying the departure fade, so
+        // increasing the gain does not delay or flatten the fade-out curve.
+        return Mathf.Clamp01(truckEngineVolume * ForwardEngineGain) * truckDepartureVolumeMultiplier;
     }
 
     private static void PlayLoop(AudioSource source, AudioClip clip, float volume, float pitch = 1f)
@@ -445,11 +447,16 @@ public sealed class FactoryAudioController : MonoBehaviour
                          Mathf.Sin(time * Mathf.PI * 2f * 90f) * 0.085f;
             var exhaustChug = Mathf.Sin(time * Mathf.PI * 2f * 48f) * cylinderBurst * 0.34f +
                              Mathf.Sin(time * Mathf.PI * 2f * 96f) * cylinderBurst * 0.11f;
+            // The very deep rumble is difficult to hear on laptop speakers.
+            // Add restrained upper diesel harmonics so the louder engine
+            // stays audible without needing to clip or distort the signal.
+            var enginePresence = Mathf.Sin(time * Mathf.PI * 2f * 192f) * cylinderBurst * 0.14f +
+                                 Mathf.Sin(time * Mathf.PI * 2f * 288f) * cylinderBurst * 0.075f;
             var slowPulse = Mathf.Sin(time * Mathf.PI * 2f * 2f) * 0.035f;
             samples[index] = Mathf.Clamp(
-                (rumble + exhaustChug + slowPulse) * 0.68f,
-                -0.78f,
-                0.78f);
+                (rumble + exhaustChug + enginePresence + slowPulse) * 0.95f,
+                -0.95f,
+                0.95f);
         }
 
         var clip = AudioClip.Create("Truck_Forward_Engine", sampleCount, 1, SampleRate, false);
