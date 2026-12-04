@@ -291,6 +291,28 @@ public sealed class PenguinEncounterController : MonoBehaviour
         if (Time.time >= descentStartsAt) SpawnPenguin();
     }
 
+    private void PlayPenguinHelicopter()
+    {
+        var clip = Resources.Load<AudioClip>("Audio/PenguinHelicopter");
+        if (clip == null) return;
+        var source = gameObject.AddComponent<AudioSource>();
+        source.spatialBlend = 0f;
+        source.volume = 0.8f;
+        source.PlayOneShot(clip);
+        Destroy(source, clip.length + 0.1f);
+    }
+
+    private void PlayPenguinBoarding()
+    {
+        var clip = Resources.Load<AudioClip>("Audio/PenguinBoarding");
+        if (clip == null) return;
+        var source = gameObject.AddComponent<AudioSource>();
+        source.spatialBlend = 0f;
+        source.volume = 0.08f;
+        source.PlayOneShot(clip);
+        Destroy(source, clip.length + 0.1f);
+    }
+
     private void SpawnPenguin()
     {
         DestroyRuntime(warningSign);
@@ -303,6 +325,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
         if (targetMarker == null)
         {
             targetMarker = CreateTargetMarker(landingPosition);
+            PlayPenguinHelicopter();
         }
 
         // Do not pass Quaternion.identity here: the imported FBX has a baked
@@ -370,6 +393,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
     {
         if (forklift == null || penguin == null) { state = State.Finished; return; }
 
+        PlayPenguinBoarding();
         boardStart = penguin.transform.position;
         var seat = driverSeatAnchor != null ? driverSeatAnchor : forklift.transform;
         var seatedRotation = GetSeatedPenguinRotation(seat);
@@ -796,6 +820,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
         var groundedPosition = GetGroundedRootPosition(extraPenguin.transform, groundPosition);
         var startPosition = groundedPosition + Vector3.up * parachuteStartHeight;
         var target = CreateTargetMarker(groundPosition);
+        PlayPenguinHelicopter();
         levelFiveBonusTargets.Add(target);
         extraPenguin.transform.position = startPosition;
         levelFiveBonusPenguins.Add(extraPenguin);
@@ -901,6 +926,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
             yield break;
         }
 
+        PlayPenguinBoarding();
         var seat = driverSeatAnchor != null ? driverSeatAnchor : forklift.transform;
         var startPosition = bonusPenguin.transform.position;
         var seatSideOffset = (packageOrdinal & 1) == 0 ? 0.18f : -0.18f;

@@ -100,6 +100,23 @@ public static class ExteriorYardExtraProps
         AddCopyIfMissing(root, group, "Cable_Reel_East_01", 23.2f, 10.4f);
         AddCopyIfMissing(root, group, "Crate_Stack_East_05", 20.8f, 8.9f);
         AddCopyIfMissing(root, group, "Pallet_Load_East_07", 22.8f, 7.8f);
+
+        // Continue along the fenced side of the hall, with varied spacing
+        // and staggered distances from the wall. Existing copies stay put.
+        AddCopyIfMissing(root, group, "Barrel_Cluster_East_07", 20.8f, 6.5f);
+        AddCopyIfMissing(root, group, "Pallet_Load_East_06", 23.0f, 5.3f);
+        AddCopyIfMissing(root, group, "Crate_Stack_East_04", 21.2f, 3.6f);
+        AddCopyIfMissing(root, group, "Barrel_Cluster_East_08", 23.3f, 2.0f);
+        AddCopyIfMissing(root, group, "Pallet_Load_East_05", 20.8f, 0.6f);
+        AddCopyIfMissing(root, group, "Crate_Stack_East_03", 22.8f, -1.0f);
+        AddCopyIfMissing(root, group, "Barrel_Cluster_East_09", 20.8f, -3.2f);
+        AddCopyIfMissing(root, group, "Pallet_Load_East_04", 23.1f, -4.5f);
+        AddCopyIfMissing(root, group, "Crate_Stack_East_02", 21.2f, -6.4f);
+        AddCopyIfMissing(root, group, "Barrel_Cluster_East_03", 23.0f, -8.0f);
+        AddCopyIfMissing(root, group, "Pallet_Load_East_03", 20.9f, -9.8f);
+        AddCopyIfMissing(root, group, "Crate_Stack_East_01", 22.9f, -11.2f);
+        AddCopyIfMissing(root, group, "Barrel_Cluster_East_02", 20.8f, -13.1f);
+        AddCopyIfMissing(root, group, "Pallet_Load_East_02", 23.1f, -14.6f);
     }
 
     private static void AddCopyIfMissing(Transform root, Transform group, string sourceName, float x, float z)

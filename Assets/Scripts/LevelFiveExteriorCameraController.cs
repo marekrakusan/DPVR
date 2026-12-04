@@ -38,6 +38,19 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
     private bool forkliftWasInsideGate;
     private GameObject rearThankYouSign;
     private Material rearThankYouSignMaterial;
+    private Camera finalSignCamera;
+    private RenderTexture finalSignTexture;
+    private GameObject finalSignCopy;
+    private TextMesh finalSignText;
+    private Vector3 finalSignStartPosition;
+    private Quaternion finalSignStartRotation;
+    private Vector3 finalSignStartScale;
+    private Vector3 finalSignPivotLocal;
+    private Vector3 finalSignPivotWorld;
+    private float finalSignTargetScale = 1f;
+    private float finalSignFadeStartedAt;
+    private float finalSignFadeDuration;
+    private const int FinalSignLayer = 31;
 
     /// <summary>
     /// The rear delivery camera must show the physical yard only.  World
@@ -165,6 +178,12 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
         if (!exteriorViewActive)
         {
             TrySwitchToExteriorView();
+        }
+        if (finalSignCamera != null && exteriorCamera != null)
+        {
+            finalSignCamera.transform.SetPositionAndRotation(
+                exteriorCamera.transform.position, exteriorCamera.transform.rotation);
+            AnimateFinalSign();
         }
     }
 
@@ -401,6 +420,7 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
 
     private void DestroyRearThankYouSign()
     {
+        DestroyFinalSignOverlay();
         if (rearThankYouSign != null)
         {
             rearThankYouSign.SetActive(false);
@@ -418,22 +438,179 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
     {
         foreach (var candidate in Resources.FindObjectsOfTypeAll<GameObject>())
         {
-            if (candidate == null || candidate == except || !candidate.scene.IsValid())
+            if (candidate == null || candidate == except)
+            {
+                continue;
+            }
+
+            // With scene reload disabled, transient text meshes from a stopped
+            // Play session can remain renderable even after their scene is gone.
+            // Restrict cleanup outside a valid scene to DontSave objects so
+            // project assets and authored objects are never removed.
+            if (!candidate.scene.IsValid() && (candidate.hideFlags & HideFlags.DontSave) == 0)
             {
                 continue;
             }
 
             // An interrupted Play session can leave the text child behind
             // independently of its temporary parent when scene reload is off.
-            var text = candidate.name == "Thank_You_Text" ? candidate.GetComponent<TextMesh>() : null;
+            var text = candidate.GetComponent<TextMesh>();
             if (candidate.name != RearThankYouSignName &&
-                (text == null || text.text != "Thank you\nfor playing my game"))
+                (text == null || text.text == null ||
+                 text.text.Replace("\r", "").Trim() != "Thank you\nfor playing my game"))
             {
                 continue;
             }
 
             candidate.SetActive(false);
             Destroy(candidate);
+        }
+    }
+
+    /// <summary>Detach the lettering as the final scene begins fading.</summary>
+    public static void BeginFinalSignFade(float startedAt, float duration)
+    {
+        var owner = activeController;
+        if (owner == null || !owner.exteriorViewActive ||
+            !owner.CreateFinalSignOverlay()) return;
+
+        owner.finalSignFadeStartedAt = startedAt;
+        owner.finalSignFadeDuration = Mathf.Max(0.01f, duration);
+        owner.finalSignStartPosition = owner.finalSignCopy.transform.position;
+        owner.finalSignStartRotation = owner.finalSignCopy.transform.rotation;
+        owner.finalSignStartScale = owner.finalSignCopy.transform.localScale;
+        owner.ConfigureFinalSignPivot();
+        // The detached copy starts in the same position and colour, so there is
+        // only one visible inscription throughout the transition.
+        owner.rearThankYouSign.SetActive(false);
+        owner.AnimateFinalSign();
+    }
+
+    private void AnimateFinalSign()
+    {
+        if (finalSignCopy == null || finalSignText == null || exteriorCamera == null) return;
+        var progress = Mathf.Clamp01((Time.time - finalSignFadeStartedAt) / finalSignFadeDuration);
+        var smooth = Mathf.SmoothStep(0f, 1f, progress);
+        finalSignText.color = Color.Lerp(Color.black, Color.white, smooth);
+
+        var cameraTransform = exteriorCamera.transform;
+        var facing = Quaternion.LookRotation(cameraTransform.forward, cameraTransform.up);
+        var rotation = Quaternion.Slerp(finalSignStartRotation, facing, smooth);
+        var scale = finalSignStartScale * Mathf.Lerp(1f, finalSignTargetScale, smooth);
+        // Rotate and enlarge about the f. Its actual world position remains
+        // fixed, so the first letter stays in place on the screen as well.
+        finalSignCopy.transform.SetPositionAndRotation(
+            finalSignPivotWorld - rotation * Vector3.Scale(finalSignPivotLocal, scale), rotation);
+        finalSignCopy.transform.localScale = scale;
+    }
+
+    private void ConfigureFinalSignPivot()
+    {
+        var textRenderer = finalSignText.GetComponent<Renderer>();
+        if (textRenderer == null) return;
+
+        // The second line is wider and centred; its first glyph f is next to
+        // the lower-left edge of the text bounds. Use the actual generated
+        // bounds instead of assuming a fixed sign size or camera resolution.
+        var bounds = textRenderer.localBounds;
+        var fInText = new Vector3(bounds.min.x + bounds.size.x * 0.012f,
+            bounds.min.y + bounds.size.y * 0.22f, bounds.center.z);
+        finalSignPivotLocal = finalSignCopy.transform.InverseTransformPoint(
+            finalSignText.transform.TransformPoint(fInText));
+        finalSignPivotWorld = finalSignCopy.transform.TransformPoint(finalSignPivotLocal);
+        var centreLocal = finalSignCopy.transform.InverseTransformPoint(
+            finalSignText.transform.TransformPoint(bounds.center));
+
+        // At the end the text plane is parallel to the camera. Solve the
+        // scale that puts its centre on the centre line of the screen while
+        // keeping f fixed, even if the user's camera or sign size changes.
+        var cameraTransform = exteriorCamera.transform;
+        var facing = Quaternion.LookRotation(cameraTransform.forward, cameraTransform.up);
+        var centreFromPivot = facing * Vector3.Scale(centreLocal - finalSignPivotLocal, finalSignStartScale);
+        var centreWidth = Vector3.Dot(cameraTransform.right, centreFromPivot);
+        var pivotOffset = Vector3.Dot(cameraTransform.right, finalSignPivotWorld - cameraTransform.position);
+        if (Mathf.Abs(centreWidth) > 0.0001f)
+        {
+            var target = -pivotOffset / centreWidth;
+            if (target > 0f && !float.IsInfinity(target) && !float.IsNaN(target))
+                finalSignTargetScale = Mathf.Max(1f, target);
+        }
+    }
+
+    /// <summary>Draw only the detached lettering above the final scene fade.</summary>
+    public static void DrawFinalSignOverlay(float progress)
+    {
+        if (activeController == null || !activeController.exteriorViewActive ||
+            activeController.finalSignTexture == null) return;
+        var oldColor = GUI.color;
+        GUI.color = Color.white;
+        GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), activeController.finalSignTexture);
+        GUI.color = oldColor;
+    }
+
+    private bool CreateFinalSignOverlay()
+    {
+        if (rearThankYouSign == null || exteriorCamera == null || Screen.width < 1 || Screen.height < 1)
+            return false;
+
+        finalSignCopy = Instantiate(rearThankYouSign);
+        finalSignCopy.name = "Final_Sign_Overlay_Copy";
+        finalSignCopy.hideFlags = HideFlags.DontSave;
+        var text = finalSignCopy.GetComponentInChildren<TextMesh>();
+        if (text == null)
+        {
+            Destroy(finalSignCopy);
+            finalSignCopy = null;
+            return false;
+        }
+        finalSignText = text;
+        text.gameObject.name = "Final_Sign_Overlay_Text";
+        text.gameObject.layer = FinalSignLayer;
+        text.color = Color.black;
+        finalSignCopy.layer = FinalSignLayer;
+
+        finalSignTexture = new RenderTexture(Screen.width, Screen.height, 24, RenderTextureFormat.ARGB32)
+        {
+            name = "Final_Sign_Overlay_Texture",
+            hideFlags = HideFlags.DontSave
+        };
+        finalSignTexture.Create();
+        var cameraObject = new GameObject("Final_Sign_Overlay_Camera") { hideFlags = HideFlags.DontSave };
+        finalSignCamera = cameraObject.AddComponent<Camera>();
+        finalSignCamera.CopyFrom(exteriorCamera);
+        finalSignCamera.transform.SetPositionAndRotation(exteriorCamera.transform.position, exteriorCamera.transform.rotation);
+        finalSignCamera.tag = "Untagged";
+        finalSignCamera.cullingMask = 1 << FinalSignLayer;
+        exteriorCamera.cullingMask &= ~(1 << FinalSignLayer);
+        finalSignCamera.clearFlags = CameraClearFlags.SolidColor;
+        finalSignCamera.backgroundColor = Color.clear;
+        finalSignCamera.allowHDR = false;
+        finalSignCamera.targetTexture = finalSignTexture;
+        finalSignCamera.depth = exteriorCamera.depth + 1f;
+        finalSignCamera.enabled = true;
+        return true;
+    }
+
+    private void DestroyFinalSignOverlay()
+    {
+        if (finalSignCamera != null)
+        {
+            finalSignCamera.enabled = false;
+            Destroy(finalSignCamera.gameObject);
+            finalSignCamera = null;
+        }
+        if (finalSignCopy != null)
+        {
+            finalSignCopy.SetActive(false);
+            Destroy(finalSignCopy);
+            finalSignCopy = null;
+            finalSignText = null;
+        }
+        if (finalSignTexture != null)
+        {
+            finalSignTexture.Release();
+            Destroy(finalSignTexture);
+            finalSignTexture = null;
         }
     }
 

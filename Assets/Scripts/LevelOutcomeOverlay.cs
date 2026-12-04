@@ -45,6 +45,8 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
     // cleared the building. Score entry and menus stay above this layer.
     private const float FinalFadeDuration = 4f;
     private const float FinalFadeOpacity = 0.94f;
+    private bool FinalActionsReady => finalFadeStartedAt >= 0f &&
+        Time.time >= finalFadeStartedAt + FinalFadeDuration + 2f;
 
     public static bool IsEnteringScore { get; private set; }
 
@@ -93,7 +95,7 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
             ? OutcomeState.FinalScoreEntry
             : OutcomeState.FinalCompletedNoScore;
         stateStartedAt = Time.time;
-        IsEnteringScore = state == OutcomeState.FinalScoreEntry;
+        IsEnteringScore = false;
         scoreFieldFocused = false;
     }
 
@@ -103,6 +105,7 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
             (state == OutcomeState.FinalScoreEntry || state == OutcomeState.FinalCompletedNoScore))
         {
             finalFadeStartedAt = Time.time;
+            LevelFiveExteriorCameraController.BeginFinalSignFade(finalFadeStartedAt, FinalFadeDuration);
         }
     }
 
@@ -123,7 +126,12 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
             scoreFieldFocused = false;
         }
 
-        if ((state == OutcomeState.ScoreEntry || state == OutcomeState.FinalScoreEntry) && Keyboard.current != null &&
+        if (state == OutcomeState.FinalScoreEntry && FinalActionsReady)
+        {
+            IsEnteringScore = true;
+        }
+
+        if ((state == OutcomeState.ScoreEntry || (state == OutcomeState.FinalScoreEntry && FinalActionsReady)) && Keyboard.current != null &&
             (Keyboard.current.enterKey.wasPressedThisFrame || Keyboard.current.numpadEnterKey.wasPressedThisFrame))
         {
             SaveScoreAndShowBestScores();
@@ -203,6 +211,7 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
             GUI.color = new Color(0f, 0f, 0f, Mathf.SmoothStep(0f, FinalFadeOpacity, progress));
             GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), Texture2D.whiteTexture);
             GUI.color = previousColor;
+            LevelFiveExteriorCameraController.DrawFinalSignOverlay(progress);
             GUI.depth = previousDepth;
         }
         // Avoid layering a level result underneath the pause menu. The
@@ -280,6 +289,7 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
                     state == OutcomeState.FinalScoreEntry ? finalHeadlineRect : headlineRect,
                     state == OutcomeState.FinalScoreEntry ? "Game completed" : gameOverLabel,
                     headlineStyle);
+                if (state == OutcomeState.FinalScoreEntry && !FinalActionsReady) break;
                 var prompt = new GUIStyle(restartStyle) { fontSize = Mathf.Max(24, restartStyle.fontSize + 2), fontStyle = FontStyle.Bold };
                 var nameStyle = new GUIStyle(GUI.skin.textField) { alignment = TextAnchor.MiddleCenter, fontSize = Mathf.Max(26, restartStyle.fontSize + 5), fontStyle = FontStyle.Bold, padding = new RectOffset(10, 10, 8, 8) };
                 GUI.Label(new Rect(centreX - width * 0.5f, headlineRect.y + 70f, width, 40f), $"Score: {LevelProgression.CampaignScore}   Name (max. 8)", prompt);
@@ -295,7 +305,8 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
             }
             case OutcomeState.FinalCompletedNoScore:
                 GUI.Label(finalHeadlineRect, "Game completed", headlineStyle);
-                if (GUI.Button(actionRect, "MAIN MENU", buttonStyle))
+                var finalMenuRect = new Rect(centreX - 135f, finalHeadlineRect.y + 66f, 270f, 40f);
+                if (FinalActionsReady && GUI.Button(finalMenuRect, "MAIN MENU", buttonStyle))
                 {
                     LevelProgression.ReturnToMainMenu();
                     SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);

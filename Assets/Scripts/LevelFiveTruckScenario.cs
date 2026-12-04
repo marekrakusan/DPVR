@@ -37,10 +37,8 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
     private Transform externalTruckVisual;
     private Transform externalCargoAnchor;
     private Transform externalLoadingPoint;
-    private Transform externalLoadingZone;
     private GameObject exteriorLoadingRoad;
     private Material exteriorLoadingRoadFallbackMaterial;
-    private Material externalLoadingZoneMaterial;
     private readonly List<GameObject> externalCargoPresentation = new();
     private bool externalTransferInProgress;
     private bool externalDeliveryComplete;
@@ -181,7 +179,6 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         DestroyRuntimeObject(lureScorchMaterial);
         DestroyRuntimeObject(exteriorLoadingRoad);
         DestroyRuntimeObject(exteriorLoadingRoadFallbackMaterial);
-        DestroyRuntimeObject(externalLoadingZoneMaterial);
     }
 
     private bool HandleExternalTruckLoading(DeliveryTruckController truck)
@@ -503,7 +500,6 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         externalLoadingPoint.localScale = Vector3.one;
 
         CopyTruckCollider();
-        CreateExternalLoadingZone();
         CacheExternalCargoPresentation();
         CacheExternalCargoLocalBounds();
         SetExternalCargoPresentation(true);
@@ -807,7 +803,10 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         // forklift is parented directly to the truck root to retain its real
         // dimensions. Its wheels land on the cargo-bed height beneath the
         // opened tarp.
-        var targetLocalPosition = ExteriorForkliftBedPosition;
+        // The cab faces local -Z; move toward the rear by half a world metre,
+        // even when the user has manually changed the truck's scale.
+        var targetLocalPosition = ExteriorForkliftBedPosition +
+            externalTruckRoot.InverseTransformVector(externalTruckRoot.forward * 0.5f);
         var targetPosition = externalTruckRoot.TransformPoint(targetLocalPosition);
         var targetRotation = externalTruckRoot.rotation;
         var startPosition = forkliftRoot.position;
@@ -826,45 +825,6 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         forkliftRoot.SetParent(externalTruckRoot, true);
         forkliftRoot.localPosition = targetLocalPosition;
         forkliftRoot.localRotation = Quaternion.identity;
-    }
-
-    private void CreateExternalLoadingZone()
-    {
-        if (externalTruckRoot == null || externalLoadingPoint == null)
-        {
-            return;
-        }
-
-        externalLoadingZone = new GameObject("Level5_External_Truck_Loading_Zone").transform;
-        externalLoadingZone.SetParent(externalTruckRoot, false);
-        externalLoadingZone.localPosition = new Vector3(-1.80f, 0.018f, 1.15f);
-        externalLoadingZone.localRotation = Quaternion.identity;
-        externalLoadingZone.gameObject.hideFlags = HideFlags.DontSave;
-
-        if (externalLoadingZoneMaterial == null)
-        {
-            externalLoadingZoneMaterial = CreateRuntimeMaterial(new Color(1f, 0.76f, 0.08f, 1f), 0.15f);
-        }
-
-        const float width = 2.70f;
-        const float length = 3.20f;
-        const float lineThickness = 0.08f;
-        CreateLoadingZoneEdge(new Vector3(-width * 0.5f, 0f, -length * 0.5f), new Vector3(width, lineThickness, lineThickness));
-        CreateLoadingZoneEdge(new Vector3(-width * 0.5f, 0f, length * 0.5f), new Vector3(width, lineThickness, lineThickness));
-        CreateLoadingZoneEdge(new Vector3(-width * 0.5f, 0f, 0f), new Vector3(lineThickness, lineThickness, length));
-        CreateLoadingZoneEdge(new Vector3(width * 0.5f, 0f, 0f), new Vector3(lineThickness, lineThickness, length));
-    }
-
-    private void CreateLoadingZoneEdge(Vector3 localPosition, Vector3 localScale)
-    {
-        var edge = GameObject.CreatePrimitive(PrimitiveType.Cube);
-        edge.name = "Loading_Zone_Edge";
-        edge.hideFlags = HideFlags.DontSave;
-        edge.transform.SetParent(externalLoadingZone, false);
-        edge.transform.localPosition = localPosition;
-        edge.transform.localScale = localScale;
-        AssignMaterial(edge.GetComponent<Renderer>(), externalLoadingZoneMaterial);
-        Destroy(edge.GetComponent<Collider>());
     }
 
     private void CreateExteriorLoadingRoad()

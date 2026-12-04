@@ -22,7 +22,7 @@ public sealed class BombHazardController : MonoBehaviour
     private const float BombFallDuration = 1.55f;
     // The two deliberate strikes on a fully loaded decoy truck should be
     // immediate punctuation, not another long player-warning sequence.
-    private const float LoadedTruckBombLeadTime = 0.20f;
+    private const float LoadedTruckBombLeadTime = 2f - BombFallDuration;
     private const float LoadedTruckBombFallDuration = BombFallDuration;
     // A strike can clip a wheel, mast or fork tip rather than landing at the
     // transform pivot. Give the entire visible vehicle a modest safety
@@ -37,8 +37,8 @@ public sealed class BombHazardController : MonoBehaviour
     private const int SampleRate = 22050;
     // Both hazard cues deliberately stay below the package-catch feedback in
     // the final mix. The impact is still distinct without masking a catch.
-    private const float FallingWhistleVolume = 0.20f;
-    private const float ExplosionVolume = 0.16f;
+    private const float BombSoundVolume = 0.20f;
+    private const float BombSoundImpactTime = 2f;
     private const float ExplosionCoreScale = 0.30f;
     private const float ExplosionMaximumScale = 5.7f;
     private const float ExplosionDuration = 0.52f;
@@ -113,8 +113,8 @@ public sealed class BombHazardController : MonoBehaviour
     private ForkliftController forklift;
     private DeliveryTruckController deliveryTruck;
     private AudioSource soundSource;
-    private AudioClip fallingWhistleClip;
-    private AudioClip explosionClip;
+    private AudioClip bombSoundClip;
+    private bool bombAudioPaused;
     private Material bombMaterial;
     private Material bombFinMaterial;
     private Material targetMaterial;
@@ -299,8 +299,8 @@ public sealed class BombHazardController : MonoBehaviour
         CreateAudio();
 
         // Level 5 is deliberately a continuous air raid rather than another
-        // package-ordinal script. It creates a new three-second target every
-        // second from the start of the round.
+        // package-ordinal script. It creates targets at random intervals
+        // of one to three seconds from the start of the round.
         if (level == 5)
         {
             StartCoroutine(BombardLevelFive());
@@ -309,6 +309,16 @@ public sealed class BombHazardController : MonoBehaviour
 
     private void Update()
     {
+        if (soundSource != null && Time.timeScale == 0f && !bombAudioPaused)
+        {
+            soundSource.Pause();
+            bombAudioPaused = true;
+        }
+        else if (soundSource != null && Time.timeScale > 0f && bombAudioPaused)
+        {
+            soundSource.UnPause();
+            bombAudioPaused = false;
+        }
         UpdateSpeedPenaltySign();
     }
 
@@ -329,8 +339,6 @@ public sealed class BombHazardController : MonoBehaviour
             effect.SetActive(false);
             Destroy(effect);
         }
-        DestroyRuntimeObject(fallingWhistleClip);
-        DestroyRuntimeObject(explosionClip);
         DestroyRuntimeObject(bombMaterial);
         DestroyRuntimeObject(bombFinMaterial);
         DestroyRuntimeObject(targetMaterial);
@@ -372,7 +380,7 @@ public sealed class BombHazardController : MonoBehaviour
             // no two bombs share a position.
             StartCoroutine(DropBomb(GetLevelFiveBombPlan(levelFiveBombSequence)));
             levelFiveBombSequence++;
-            yield return new WaitForSeconds(1f);
+            yield return new WaitForSeconds(Random.Range(1f, 3f));
         }
     }
 
@@ -430,7 +438,8 @@ public sealed class BombHazardController : MonoBehaviour
             cargoImpact,
             false,
             LoadedTruckBombLeadTime,
-            LoadedTruckBombFallDuration));
+            LoadedTruckBombFallDuration,
+            false));
         yield return new WaitForSeconds(LoadedTruckBombLeadTime + LoadedTruckBombFallDuration + 0.05f);
     }
 
@@ -438,24 +447,35 @@ public sealed class BombHazardController : MonoBehaviour
         SurfaceImpact impact,
         bool canAffectForklift = true,
         float targetLeadTime = TargetLeadTime,
-        float bombFallDuration = BombFallDuration)
+        float bombFallDuration = BombFallDuration,
+        bool playSound = true)
     {
         var marker = CreateTargetMarker(impact);
-        var elapsed = 0f;
-        while (elapsed < targetLeadTime)
+        var startedAt = Time.time;
+        var fallAt = startedAt + targetLeadTime;
+        var impactAt = fallAt + bombFallDuration;
+        var soundAt = impactAt - BombSoundImpactTime;
+        var soundStarted = false;
+        while (Time.time < fallAt)
         {
-            elapsed += Time.deltaTime;
-            PulseMarker(marker, elapsed / Mathf.Max(0.01f, targetLeadTime));
+            if (playSound && !soundStarted && Time.time >= soundAt)
+            {
+                PlayOneShot(bombSoundClip, BombSoundVolume);
+                soundStarted = true;
+            }
+            PulseMarker(marker, (Time.time - startedAt) / Mathf.Max(0.01f, targetLeadTime));
             yield return null;
         }
 
         var bomb = CreateBombVisual(impact.Position + Vector3.up * BombFallHeight);
-        PlayOneShot(fallingWhistleClip, FallingWhistleVolume);
-        elapsed = 0f;
-        while (elapsed < bombFallDuration)
+        while (Time.time < impactAt)
         {
-            elapsed += Time.deltaTime;
-            var progress = Mathf.Clamp01(elapsed / Mathf.Max(0.01f, bombFallDuration));
+            if (playSound && !soundStarted && Time.time >= soundAt)
+            {
+                PlayOneShot(bombSoundClip, BombSoundVolume);
+                soundStarted = true;
+            }
+            var progress = Mathf.Clamp01((Time.time - fallAt) / Mathf.Max(0.01f, bombFallDuration));
             bomb.transform.position = Vector3.Lerp(
                 impact.Position + Vector3.up * BombFallHeight,
                 // Keep every fall vertical, including on a sloped roof.
@@ -465,14 +485,11 @@ public sealed class BombHazardController : MonoBehaviour
             yield return null;
         }
 
-        // Keep the bomb visibly at the point of contact for one rendered
-        // frame. The crater is made only after that contact frame, never at
-        // the earlier yellow target-marker stage.
+        // Create the impact on the same frame the bomb reaches its target.
         if (bomb != null)
         {
             bomb.transform.position = impact.Position + impact.Normal * 0.30f;
         }
-        yield return null;
         DestroyTrackedEffect(bomb);
         DestroyTrackedEffect(marker);
         Detonate(impact, canAffectForklift);
@@ -480,7 +497,6 @@ public sealed class BombHazardController : MonoBehaviour
 
     private void Detonate(SurfaceImpact impact, bool canAffectForklift = true)
     {
-        PlayOneShot(explosionClip, ExplosionVolume);
         CreateExplosionFlash(impact);
         CreateScorchMark(impact);
 
@@ -1334,8 +1350,7 @@ public sealed class BombHazardController : MonoBehaviour
                 new BombPlan(27, TargetKind.Exterior, 1),
                 new BombPlan(30, TargetKind.Conveyor, 0),
             },
-            // Level 5 uses BombardLevelFive: a target is created each second
-            // until the final package arrives, alternating roof and scenery.
+            // Level 5 uses BombardLevelFive until the outcome is shown.
             5 => null,
             _ => null
         };
@@ -1369,8 +1384,7 @@ public sealed class BombHazardController : MonoBehaviour
         soundSource.spatialBlend = 0f;
         soundSource.dopplerLevel = 0f;
         soundSource.rolloffMode = AudioRolloffMode.Linear;
-        fallingWhistleClip = CreateFallingWhistleClip();
-        explosionClip = CreateExplosionClip();
+        bombSoundClip = Resources.Load<AudioClip>("Audio/Bomb_Falling_Explosion");
     }
 
     private void PlayOneShot(AudioClip clip, float volume)
