@@ -43,8 +43,10 @@ public sealed class FactoryAudioController : MonoBehaviour
 
     private static FactoryAudioController instance;
     private AudioSource ambientSource;
+    private bool finaleAudioActive;
     private AudioSource effectsSource;
     private AudioSource truckEngineSource;
+    private Coroutine truckEngineFade;
     private AudioSource truckReverseBeepSource;
     private AudioSource gateMotorSource;
     private AudioClip ambienceClip;
@@ -89,6 +91,22 @@ public sealed class FactoryAudioController : MonoBehaviour
         {
             controller.PlayOneShot(controller.packageCatchClip, controller.packageCatchVolume);
         }
+    }
+
+    public static void BeginFinaleAudio()
+    {
+        var controller = FindController();
+        if (controller == null) return;
+        controller.finaleAudioActive = true;
+        if (controller.truckEngineFade != null)
+        {
+            controller.StopCoroutine(controller.truckEngineFade);
+            controller.truckEngineFade = null;
+        }
+        StopSource(controller.truckEngineSource);
+        StopSource(controller.truckReverseBeepSource);
+        StopSource(controller.ambientSource);
+        controller.truckMotion = TruckMotion.Stopped;
     }
 
     public static void SetTruckMotion(TruckMotion motion)
@@ -240,6 +258,7 @@ public sealed class FactoryAudioController : MonoBehaviour
 
     private void SetTruckMotionInternal(TruckMotion motion)
     {
+        if (finaleAudioActive && motion != TruckMotion.Stopped) return;
         if (truckMotion == motion)
         {
             return;
@@ -248,6 +267,11 @@ public sealed class FactoryAudioController : MonoBehaviour
         truckMotion = motion;
         if (motion == TruckMotion.Forward)
         {
+            if (truckEngineFade != null)
+            {
+                StopCoroutine(truckEngineFade);
+                truckEngineFade = null;
+            }
             StopSource(truckReverseBeepSource);
             PlayLoop(
                 truckEngineSource,
@@ -261,13 +285,41 @@ public sealed class FactoryAudioController : MonoBehaviour
         {
             // Reverse uses only the required safety warning so its beeping
             // remains clean and clearly recognisable.
-            StopSource(truckEngineSource);
+            FadeOutTruckEngine();
             PlayLoop(truckReverseBeepSource, truckReverseBeepClip, truckReverseBeepVolume);
             return;
         }
 
-        StopSource(truckEngineSource);
+        FadeOutTruckEngine();
         StopSource(truckReverseBeepSource);
+    }
+
+    private void FadeOutTruckEngine()
+    {
+        if (truckEngineSource == null || !truckEngineSource.isPlaying) return;
+        if (!isActiveAndEnabled)
+        {
+            StopSource(truckEngineSource);
+            return;
+        }
+        if (truckEngineFade != null) StopCoroutine(truckEngineFade);
+        truckEngineFade = StartCoroutine(FadeOutTruckEngineRoutine());
+    }
+
+    private System.Collections.IEnumerator FadeOutTruckEngineRoutine()
+    {
+        const float duration = 0.15f;
+        var startVolume = truckEngineSource.volume;
+        var elapsed = 0f;
+        while (elapsed < duration && truckEngineSource != null)
+        {
+            yield return null;
+            if (truckEngineSource == null) yield break;
+            elapsed += Time.deltaTime;
+            truckEngineSource.volume = startVolume * (1f - Mathf.Clamp01(elapsed / duration));
+        }
+        StopSource(truckEngineSource);
+        truckEngineFade = null;
     }
 
     private void SetGateMotionInternal(GateMotion motion)
@@ -457,6 +509,11 @@ public sealed class FactoryAudioController : MonoBehaviour
                 (rumble + exhaustChug + enginePresence + slowPulse) * 0.95f,
                 -0.95f,
                 0.95f);
+            // Silence the loop boundary briefly to avoid clicks at startup and wraparound.
+            const float edgeFadeSeconds = 0.02f;
+            var edgeFade = Mathf.Min(1f, time / edgeFadeSeconds,
+                (sampleCount - 1 - index) / (SampleRate * edgeFadeSeconds));
+            samples[index] *= Mathf.Clamp01(edgeFade);
         }
 
         var clip = AudioClip.Create("Truck_Forward_Engine", sampleCount, 1, SampleRate, false);

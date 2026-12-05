@@ -306,6 +306,8 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         DestroyExternalParkingTruckRoots(externalTruckRoot);
         HideStrayTruckMeshesNearParking(externalTruckRoot);
         externalTruckDeparting = true;
+        FactoryAudioController.BeginFinaleAudio();
+        StartCoroutine(PlayFinaleMusic());
         // The imported truck's cab faces local -Z. It keeps this heading and
         // drives straight along the north access road, taking the whole
         // loaded forklift with it into the distance.
@@ -322,7 +324,6 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
             : System.Array.Empty<Renderer>();
         var buildingCorner = GetBuildingCornerProjection(roadDirection, externalTruckRoot.position);
         var fadeStarted = false;
-        FactoryAudioController.SetTruckMotion(TruckMotion.Forward);
         while (externalTruckRoot != null &&
                Vector3.SqrMagnitude(externalTruckRoot.position - destination) > 0.01f)
         {
@@ -339,6 +340,32 @@ public sealed class LevelFiveTruckScenario : MonoBehaviour
         }
 
         FactoryAudioController.StopTruckMotion();
+    }
+
+    private IEnumerator PlayFinaleMusic()
+    {
+        var clip = Resources.Load<AudioClip>("Audio/FinaleFluteGuitar");
+        if (clip == null) yield break;
+
+        var source = gameObject.AddComponent<AudioSource>();
+        source.spatialBlend = 0f;
+        source.loop = false;
+        source.volume = 0f;
+        source.clip = clip;
+        source.Play();
+
+        const float targetVolume = 0.18f;
+        const float fadeInSeconds = 2f;
+        var elapsed = 0f;
+        while (elapsed < fadeInSeconds && source != null)
+        {
+            yield return null;
+            if (source == null) yield break;
+            elapsed += Time.deltaTime;
+            var progress = Mathf.Clamp01(elapsed / fadeInSeconds);
+            source.volume = targetVolume * progress * progress;
+        }
+        if (source != null) source.volume = targetVolume;
     }
 
     private static float GetBuildingCornerProjection(Vector3 direction, Vector3 start)

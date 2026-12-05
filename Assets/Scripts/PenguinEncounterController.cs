@@ -116,6 +116,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
     // The two supplementary Level-5 penguins are independent encounters.
     // They do not reserve belt pauses, but can be rescued for extra speed.
     private readonly HashSet<int> spawnedLevelFiveBonusPenguins = new();
+    private readonly HashSet<int> spawnedLevelTwoPenguins = new();
     private readonly List<GameObject> levelFiveBonusPenguins = new();
     private readonly List<GameObject> levelFiveBonusTargets = new();
 
@@ -127,7 +128,8 @@ public sealed class PenguinEncounterController : MonoBehaviour
     // Only the original encounter reserves a conveyor pause. Level 5 uses
     // bonus penguins exclusively, so it must never enter this state machine.
     private bool IsPrimaryEncounterEnabledForCurrentLevel =>
-        IsEncounterEnabledForCurrentLevel && LevelProgression.CurrentLevel != 5;
+        IsEncounterEnabledForCurrentLevel && LevelProgression.CurrentLevel != 5 &&
+        LevelProgression.CurrentLevel != 2;
 
     // Level 2 is the baseline for the new encounter. Every later level
     // shortens both the touchdown delay and the following quiet interval by
@@ -183,6 +185,11 @@ public sealed class PenguinEncounterController : MonoBehaviour
 
         ResolveReferences();
         UpdateSpeedBonusSign();
+        if (LevelProgression.CurrentLevel == 2)
+        {
+            UpdateLevelTwoPenguins();
+            UpdateWarningSign();
+        }
         if (!IsPrimaryEncounterEnabledForCurrentLevel)
         {
             return;
@@ -653,8 +660,8 @@ public sealed class PenguinEncounterController : MonoBehaviour
         warningText.alignment = TextAlignment.Center;
         warningText.fontStyle = FontStyle.Bold;
         warningText.fontSize = 152;
-        warningText.characterSize = 0.26f;
-        warningText.color = new Color(0.9f, 0.05f, 0.04f);
+        warningText.characterSize = 0.195f;
+        warningText.color = Color.black;
 
         warningRenderer = warningText.GetComponent<Renderer>();
         if (warningRenderer != null)
@@ -777,6 +784,34 @@ public sealed class PenguinEncounterController : MonoBehaviour
             case State.Descending:
                 break;
         }
+    }
+
+    private void UpdateLevelTwoPenguins()
+    {
+        if (forkliftLoadArea == null || penguinPrefab == null) return;
+        foreach (var threshold in new[] { 5, 15 })
+        {
+            if (forkliftLoadArea.CapturedPackageCount < threshold ||
+                spawnedLevelTwoPenguins.Contains(threshold)) continue;
+            var position = FindLevelFiveBonusLandingPosition();
+            if (!position.HasValue) continue;
+            spawnedLevelTwoPenguins.Add(threshold);
+            StartCoroutine(DropLevelTwoPenguin(position.Value, threshold));
+        }
+    }
+
+    private IEnumerator DropLevelTwoPenguin(Vector3 position, int threshold)
+    {
+        if (threshold == 5)
+        {
+            CreateWarningSign();
+            yield return new WaitForSeconds(targetLeadTime);
+            DestroyRuntime(warningSign);
+            warningSign = null;
+            warningText = null;
+            warningRenderer = null;
+        }
+        yield return StartCoroutine(DropLevelFiveBonusPenguin(position, threshold));
     }
 
     private void TryStartLevelFiveBonusPenguin(int packageOrdinal)

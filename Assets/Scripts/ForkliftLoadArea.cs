@@ -225,8 +225,11 @@ public sealed class ForkliftLoadArea : MonoBehaviour
 
         fullLoadRewardEffect.Play(() =>
         {
+            var previousTier = LevelProgression.ForkliftAppearanceTier;
             LevelProgression.RecordFullLoadDelivery();
             ApplyFullLoadReward();
+            if (LevelProgression.ForkliftAppearanceTier != previousTier)
+                PlayColorChangeSound();
         });
     }
 
@@ -266,7 +269,7 @@ public sealed class ForkliftLoadArea : MonoBehaviour
         return false;
     }
 
-    private static bool IsCurrentPlayerLoadArea(ForkliftLoadArea loadArea)
+    internal static bool IsCurrentPlayerLoadArea(ForkliftLoadArea loadArea)
     {
         if (loadArea == null || !loadArea.isActiveAndEnabled ||
             loadArea.gameObject.scene != UnityEngine.SceneManagement.SceneManager.GetActiveScene())
@@ -397,6 +400,17 @@ public sealed class ForkliftLoadArea : MonoBehaviour
             forkCarriage.position = transform.TransformPoint(
                 forkCarriageRestControllerLocalPosition + Vector3.up * currentLiftHeight);
         }
+    }
+
+    private void PlayColorChangeSound()
+    {
+        var clip = Resources.Load<AudioClip>("Audio/ForkliftColorMagic");
+        if (clip == null) return;
+        var source = gameObject.AddComponent<AudioSource>();
+        source.spatialBlend = 0f;
+        source.volume = 0.35f;
+        source.PlayOneShot(clip);
+        Destroy(source, clip.length + 0.1f);
     }
 
     private void ApplyFullLoadReward()

@@ -66,6 +66,12 @@ public sealed class BombHazardController : MonoBehaviour
     // on Unity version, a generic scene search may omit such temporary
     // objects, whereas a campaign-end clean-up must always find this one.
     private static BombHazardController activeController;
+    private bool levelFiveBarrageStopped;
+
+    public static void StopLevelFiveBarrage()
+    {
+        if (activeController != null) activeController.levelFiveBarrageStopped = true;
+    }
 
     private enum TargetKind
     {
@@ -370,7 +376,7 @@ public sealed class BombHazardController : MonoBehaviour
         // The final barrage keeps running after parcel 30.  It stops only
         // when Level 5 has actually reached its result state, rather than
         // cutting off just as the player moves toward either truck.
-        while (enabled && coordinator != null &&
+        while (enabled && !levelFiveBarrageStopped && coordinator != null &&
                (deliveryTruck == null || !deliveryTruck.IsLevelOutcomeShown))
         {
             // Each complete six-strike wave puts two bombs in the usable

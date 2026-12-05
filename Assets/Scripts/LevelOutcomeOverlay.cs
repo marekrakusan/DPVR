@@ -243,11 +243,13 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
             fontSize = restartStyle.fontSize,
             fontStyle = FontStyle.Bold,
             padding = new RectOffset(12, 12, 8, 8),
+            wordWrap = false,
         };
 
         var headlineRect = new Rect(centreX - width * 0.5f, centreY - 44f, width, 88f);
         var finalHeadlineRect = new Rect(centreX - width * 0.5f, Mathf.Max(8f, Screen.height * 0.025f), width, 88f);
-        var actionRect = new Rect(centreX - 135f, headlineRect.y + 86f, 270f, 48f);
+        var actionWidth = Mathf.Min(350f, Screen.width - 24f);
+        var actionRect = new Rect(centreX - actionWidth * 0.5f, headlineRect.y + 86f, actionWidth, 48f);
         switch (state)
         {
             case OutcomeState.Completed:
@@ -305,7 +307,11 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
             }
             case OutcomeState.FinalCompletedNoScore:
                 GUI.Label(finalHeadlineRect, "Game completed", headlineStyle);
-                var finalMenuRect = new Rect(centreX - 135f, finalHeadlineRect.y + 66f, 270f, 40f);
+                var finalMenuY = Screen.height * 0.75f;
+                if (LevelFiveExteriorCameraController.TryGetFinalSignBottom(out var signBottom))
+                    finalMenuY = signBottom + 18f;
+                finalMenuY = Mathf.Clamp(finalMenuY, finalHeadlineRect.yMax + 8f, Screen.height - 48f);
+                var finalMenuRect = new Rect(centreX - 135f, finalMenuY, 270f, 40f);
                 if (FinalActionsReady && GUI.Button(finalMenuRect, "MAIN MENU", buttonStyle))
                 {
                     LevelProgression.ReturnToMainMenu();

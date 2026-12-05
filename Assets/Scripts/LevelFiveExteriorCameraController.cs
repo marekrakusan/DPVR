@@ -227,11 +227,10 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
         // The gate is centred in the rear wall; do not switch for positions
         // beyond that wall which are not reached through the actual opening.
         var halfGateWidth = Mathf.Abs(gate.lossyScale.x) * 0.5f;
-        if (forkliftLoad.LoadedPackageCount <= 0 ||
-            Mathf.Abs(position.x - gate.position.x) > halfGateWidth + 0.5f)
-        {
-            return;
-        }
+        if (Mathf.Abs(position.x - gate.position.x) > halfGateWidth + 0.5f) return;
+
+        BombHazardController.StopLevelFiveBarrage();
+        if (forkliftLoad.LoadedPackageCount <= 0) return;
 
         exteriorTruck = FindExteriorTruck();
         ActivateExteriorCamera();
@@ -535,6 +534,31 @@ public sealed class LevelFiveExteriorCameraController : MonoBehaviour
             if (target > 0f && !float.IsInfinity(target) && !float.IsNaN(target))
                 finalSignTargetScale = Mathf.Max(1f, target);
         }
+    }
+
+    public static bool TryGetFinalSignBottom(out float guiY)
+    {
+        guiY = 0f;
+        var owner = activeController;
+        if (owner == null || owner.finalSignText == null || owner.exteriorCamera == null) return false;
+        var renderer = owner.finalSignText.GetComponent<Renderer>();
+        if (renderer == null) return false;
+        var bounds = renderer.localBounds;
+        var transform = owner.finalSignText.transform;
+        var lowestY = float.PositiveInfinity;
+        for (var x = 0; x < 2; x++)
+        for (var y = 0; y < 2; y++)
+        for (var z = 0; z < 2; z++)
+        {
+            var local = new Vector3(x == 0 ? bounds.min.x : bounds.max.x,
+                y == 0 ? bounds.min.y : bounds.max.y, z == 0 ? bounds.min.z : bounds.max.z);
+            var screen = owner.exteriorCamera.WorldToScreenPoint(transform.TransformPoint(local));
+            if (screen.z <= 0f) continue;
+            lowestY = Mathf.Min(lowestY, screen.y);
+        }
+        if (float.IsInfinity(lowestY)) return false;
+        guiY = Screen.height - lowestY;
+        return true;
     }
 
     /// <summary>Draw only the detached lettering above the final scene fade.</summary>

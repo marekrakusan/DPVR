@@ -103,14 +103,33 @@ public sealed class ForkliftLoadCounter : MonoBehaviour
             return;
         }
 
-        if (loadArea == null)
+        // Resolve both references together: an old truck or inactive forklift
+        // must never supply a previous round’s saved count.
+        var activeScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+        if (loadArea == null || loadArea.gameObject.scene != activeScene ||
+            (!ForkliftLoadArea.IsCurrentPlayerLoadArea(loadArea) &&
+             (deliveryTruck == null || !deliveryTruck.ShouldHoldLoadCounterUntilLevelEnds)))
         {
-            loadArea = Object.FindAnyObjectByType<ForkliftLoadArea>();
+            loadArea = null;
+            deliveryTruck = null;
+            foreach (var candidate in Object.FindObjectsByType<ForkliftLoadArea>(FindObjectsSortMode.None))
+            {
+                if (!ForkliftLoadArea.IsCurrentPlayerLoadArea(candidate)) continue;
+                loadArea = candidate;
+                break;
+            }
         }
 
-        if (deliveryTruck == null)
+        if (deliveryTruck == null || deliveryTruck.gameObject.scene != activeScene ||
+            deliveryTruck.forkliftLoad != loadArea)
         {
-            deliveryTruck = Object.FindAnyObjectByType<DeliveryTruckController>();
+            deliveryTruck = null;
+            foreach (var candidate in Object.FindObjectsByType<DeliveryTruckController>(FindObjectsSortMode.None))
+            {
+                if (loadArea == null || candidate.gameObject.scene != activeScene || candidate.forkliftLoad != loadArea) continue;
+                deliveryTruck = candidate;
+                break;
+            }
         }
 
         // Once boxes are transferred to the truck, the forklift anchor is
