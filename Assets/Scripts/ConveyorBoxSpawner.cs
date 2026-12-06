@@ -40,7 +40,7 @@ public sealed class ConveyorBoxSpawner : MonoBehaviour
         // times in Start. The fallback interval is adjusted as well so this
         // component behaves consistently in a standalone scene.
         beltSpeed *= LevelProgression.ConveyorSpeedMultiplier;
-        intervalSeconds *= LevelProgression.FallDelayMultiplier;
+        intervalSeconds = Mathf.Max(0.1f, (intervalSeconds * LevelProgression.FallDelayMultiplier - LevelProgression.FallIntervalReduction) / LevelProgression.ParcelSpeedFactor);
     }
 
     private void Start()

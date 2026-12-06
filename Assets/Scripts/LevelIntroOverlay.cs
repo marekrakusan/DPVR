@@ -211,18 +211,27 @@ public sealed class LevelIntroOverlay : MonoBehaviour
         const float buttonStep = 64f;
         var lastButtonY = firstButtonY + buttonStep * (MainMenuOptionCount - 1);
         const float verticalPadding = 30f;
-        DrawDarkPanel(new Rect(
-            x - 26f,
+        // Pause is drawn in screen pixels while this menu uses a scaled
+        // reference canvas, so convert before comparing their widths.
+        var scale = Mathf.Min(Screen.width / MenuReferenceWidth, Screen.height / MenuReferenceHeight);
+        var pausePanelWidth = Mathf.Min(360f, Screen.width * 0.55f) + 48f;
+        var mainPanelWidth = pausePanelWidth * 1.2f / Mathf.Max(0.001f, scale);
+        var mainButtonWidth = Mathf.Min(width, Mathf.Max(1f, mainPanelWidth - 52f));
+        var mainX = (MenuReferenceWidth - mainButtonWidth) * 0.5f;
+        var mainPanel = new Rect(
+            (MenuReferenceWidth - mainPanelWidth) * 0.5f,
             firstButtonY - verticalPadding,
-            width + 52f,
-            (lastButtonY + buttonHeight + verticalPadding) - (firstButtonY - verticalPadding)));
-        if (DrawSelectableButton(new Rect(x, firstButtonY, width, buttonHeight), "Play Game", menuSelection == 0, button))
+            mainPanelWidth,
+            (lastButtonY + buttonHeight + verticalPadding) - (firstButtonY - verticalPadding));
+        DrawDarkPanel(mainPanel);
+        if (DrawSelectableButton(new Rect(mainX, firstButtonY, mainButtonWidth, buttonHeight), "Play Game", menuSelection == 0, button))
         {
             BeginGame();
         }
-        if (DrawSelectableButton(new Rect(x, firstButtonY + buttonStep, width, buttonHeight), "Best Score", menuSelection == 1, button)) LevelProgression.ShowBestScores(true);
-        if (DrawSelectableButton(new Rect(x, firstButtonY + buttonStep * 2f, width, buttonHeight), "Controls", menuSelection == 2, button)) showingControls = true;
-        if (DrawSelectableButton(new Rect(x, lastButtonY, width, buttonHeight), "Quit", menuSelection == 3, button)) OpenQuitConfirmation();
+        if (DrawSelectableButton(new Rect(mainX, firstButtonY + buttonStep, mainButtonWidth, buttonHeight), "Best Score", menuSelection == 1, button)) LevelProgression.ShowBestScores(true);
+        if (DrawSelectableButton(new Rect(mainX, firstButtonY + buttonStep * 2f, mainButtonWidth, buttonHeight), "Controls", menuSelection == 2, button)) showingControls = true;
+        if (DrawSelectableButton(new Rect(mainX, lastButtonY, mainButtonWidth, buttonHeight), "Quit", menuSelection == 3, button)) OpenQuitConfirmation();
+        GameSoundToggle.Draw(new Rect(mainX + mainButtonWidth - 80f, mainPanel.yMax - 27f, 80f, 21f));
     }
 
     private void ActivateMainMenuSelection()

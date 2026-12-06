@@ -86,6 +86,11 @@ public sealed class PenguinEncounterController : MonoBehaviour
     private GameObject warningSign;
     private TextMesh warningText;
     private Renderer warningRenderer;
+    private Renderer warningGateRenderer;
+    private Material warningDecorationMaterial;
+    private Sprite warningImageSprite;
+    private Texture2D warningImageTexture;
+    private float warningShownAt;
     private GameObject penguin;
     private Vector3 landingPosition;
     private Vector3 descentStart;
@@ -117,6 +122,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
     // They do not reserve belt pauses, but can be rescued for extra speed.
     private readonly HashSet<int> spawnedLevelFiveBonusPenguins = new();
     private readonly HashSet<int> spawnedLevelTwoPenguins = new();
+    private bool levelTwoWarningPreannounced;
     private readonly List<GameObject> levelFiveBonusPenguins = new();
     private readonly List<GameObject> levelFiveBonusTargets = new();
 
@@ -187,7 +193,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
         UpdateSpeedBonusSign();
         if (LevelProgression.CurrentLevel == 2)
         {
-            UpdateLevelTwoPenguins();
+            TryPreannounceLevelTwoWarning();
             UpdateWarningSign();
         }
         if (!IsPrimaryEncounterEnabledForCurrentLevel)
@@ -217,6 +223,8 @@ public sealed class PenguinEncounterController : MonoBehaviour
         UnsubscribeFromPackageArrivals();
         DestroyRuntime(targetMarker);
         DestroyRuntime(warningSign);
+        DestroyRuntime(warningDecorationMaterial);
+        DestroyRuntime(warningImageSprite);
         DestroyRuntime(speedBonusSign);
         foreach (var extraPenguin in levelFiveBonusPenguins)
         {
@@ -603,14 +611,12 @@ public sealed class PenguinEncounterController : MonoBehaviour
         if (penguin == null) { state = State.Finished; return; }
         stateElapsed += Time.deltaTime;
         var progress = Mathf.Clamp01(stateElapsed / escapeJumpDuration);
-        penguin.transform.position = Vector3.Lerp(
-            escapeJumpStart,
-            escapeJumpApex,
-            Mathf.SmoothStep(0f, 1f, progress));
+        penguin.transform.position = GetJumpPosition(escapeJumpStart, escapeJumpApex, progress);
         FacePenguinAlong(GetEscapeFlightDirection());
         if (progress < 1f) return;
 
         SetParachuteVisible(penguin.transform, true);
+        StartCoroutine(AnimateParachuteOpening(penguin.transform));
         escapeGlideStart = penguin.transform.position;
         stateElapsed = 0f;
         state = State.EscapeGlide;
@@ -621,14 +627,8 @@ public sealed class PenguinEncounterController : MonoBehaviour
         if (penguin == null) { state = State.Finished; return; }
         stateElapsed += Time.deltaTime;
         var progress = Mathf.Clamp01(stateElapsed / escapeGlideDuration);
-        var horizontalProgress = Mathf.SmoothStep(0f, 1f, progress);
-        var position = Vector3.Lerp(escapeGlideStart, escapeGlideDestination, horizontalProgress);
-        // The slow start keeps the parachute and penguin above the halls
-        // until they have passed the side wall and fence.
-        position.y = Mathf.Lerp(
-            escapeGlideStart.y,
-            escapeGlideDestination.y,
-            progress * progress * progress);
+        var velocity = (escapeJumpApex - escapeJumpStart) / Mathf.Max(0.01f, escapeJumpDuration);
+        var position = GetGlidePosition(escapeGlideStart, escapeGlideDestination, velocity, progress, escapeGlideDuration);
         penguin.transform.position = position;
         FacePenguinAlong(GetEscapeFlightDirection());
         if (progress < 1f) return;
@@ -651,19 +651,38 @@ public sealed class PenguinEncounterController : MonoBehaviour
 
         if (string.IsNullOrWhiteSpace(warningLabel)) return;
 
+        warningShownAt = Time.time;
+        PlayPenguinHelicopter();
         warningSign = new GameObject("Penguin_Approach_Warning") { hideFlags = HideFlags.DontSave };
-        warningText = warningSign.AddComponent<TextMesh>();
-        // Keep the existing, Inspector-configurable wording while placing
-        // the two words on separate lines.
-        warningText.text = warningLabel.Replace(" landing", "\nlanding");
-        warningText.anchor = TextAnchor.MiddleCenter;
-        warningText.alignment = TextAlignment.Center;
-        warningText.fontStyle = FontStyle.Bold;
-        warningText.fontSize = 152;
-        warningText.characterSize = 0.195f;
-        warningText.color = Color.black;
-
-        warningRenderer = warningText.GetComponent<Renderer>();
+        var image = Resources.Load<Texture2D>("Images/PenguinLandingWarning");
+        warningImageTexture = image;
+        if (image != null)
+        {
+            if (warningImageSprite != null) DestroyRuntime(warningImageSprite);
+            warningImageSprite = Sprite.Create(image, new Rect(0f, 0f, image.width, image.height),
+                new Vector2(0.5f, 0.5f), image.width / 18f);
+            warningImageSprite.hideFlags = HideFlags.DontSave;
+            var spriteRenderer = warningSign.AddComponent<SpriteRenderer>();
+            spriteRenderer.sprite = warningImageSprite;
+            warningRenderer = spriteRenderer;
+        }
+        else
+        {
+            // Keep a readable warning if the image is missing from a custom build.
+            warningText = warningSign.AddComponent<TextMesh>();
+            warningText.text = warningLabel.Replace(" landing", "\nlanding");
+            warningText.anchor = TextAnchor.MiddleCenter;
+            warningText.alignment = TextAlignment.Center;
+            warningText.fontStyle = FontStyle.Bold;
+            warningText.fontSize = 152;
+            warningText.characterSize = 0.195f;
+            warningText.color = Color.black;
+            warningRenderer = warningText.GetComponent<Renderer>();
+            CreateWarningDecoration();
+        }
+        var warningTruck = Object.FindAnyObjectByType<DeliveryTruckController>();
+        warningGateRenderer = warningTruck != null && warningTruck.gate != null
+            ? warningTruck.gate.GetComponentInChildren<Renderer>() : null;
         if (warningRenderer != null)
         {
             warningRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
@@ -673,9 +692,74 @@ public sealed class PenguinEncounterController : MonoBehaviour
         UpdateWarningSign();
     }
 
+    private void CreateWarningDecoration()
+    {
+        if (warningRenderer == null) return;
+        var shader = Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color");
+        if (shader == null) return;
+        if (warningDecorationMaterial != null) DestroyRuntime(warningDecorationMaterial);
+        warningDecorationMaterial = new Material(shader) { hideFlags = HideFlags.DontSave };
+        var bounds = warningRenderer.localBounds;
+        var width = Mathf.Max(0.5f, bounds.size.x);
+        var height = Mathf.Max(0.5f, bounds.size.y);
+        var centre = bounds.center;
+        var iconY = bounds.min.y - height * 0.24f;
+
+        var panel = GameObject.CreatePrimitive(PrimitiveType.Quad);
+        panel.name = "Penguin_Warning_Backdrop";
+        panel.hideFlags = HideFlags.DontSave;
+        panel.transform.SetParent(warningSign.transform, false);
+        panel.transform.localPosition = new Vector3(centre.x, centre.y - height * 0.14f, 0.04f);
+        panel.transform.localScale = new Vector3(width * 1.16f, height * 1.43f, 1f);
+        var collider = panel.GetComponent<Collider>();
+        if (collider != null) Destroy(collider);
+        var panelRenderer = panel.GetComponent<Renderer>();
+        panelRenderer.sharedMaterial = warningDecorationMaterial;
+        panelRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        panelRenderer.receiveShadows = false;
+        var block = new MaterialPropertyBlock();
+        var panelColor = new Color(0.96f, 0.86f, 0.58f, 0.92f);
+        block.SetColor("_Color", panelColor);
+        block.SetColor("_BaseColor", panelColor);
+        panelRenderer.SetPropertyBlock(block);
+
+        var iconWidth = width * 0.22f;
+        var iconHeight = height * 0.18f;
+        var arc = new Vector3[13];
+        for (var i = 0; i < arc.Length; i++)
+        {
+            var angle = Mathf.PI * (1f - i / 12f);
+            arc[i] = new Vector3(centre.x + Mathf.Cos(angle) * iconWidth * 0.5f,
+                iconY + Mathf.Sin(angle) * iconHeight, -0.06f);
+        }
+        var ink = new Color(0.10f, 0.20f, 0.24f, 1f);
+        CreateWarningStroke("Parachute_Canopy", arc, width * 0.012f, ink);
+        var bottom = new Vector3(centre.x, iconY - iconHeight * 0.6f, -0.06f);
+        CreateWarningStroke("Parachute_Left_Rope", new[] { arc[0], bottom }, width * 0.008f, ink);
+        CreateWarningStroke("Parachute_Right_Rope", new[] { arc[arc.Length - 1], bottom }, width * 0.008f, ink);
+        CreateWarningStroke("Parachute_Centre_Rope", new[] { arc[arc.Length / 2], bottom }, width * 0.008f, ink);
+    }
+
+    private void CreateWarningStroke(string name, Vector3[] points, float thickness, Color color)
+    {
+        var child = new GameObject(name) { hideFlags = HideFlags.DontSave };
+        child.transform.SetParent(warningSign.transform, false);
+        var line = child.AddComponent<LineRenderer>();
+        line.useWorldSpace = false;
+        line.sharedMaterial = warningDecorationMaterial;
+        line.startColor = color;
+        line.endColor = color;
+        line.startWidth = line.endWidth = thickness;
+        line.numCapVertices = 4;
+        line.positionCount = points.Length;
+        line.SetPositions(points);
+        line.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        line.receiveShadows = false;
+    }
+
     private void UpdateWarningSign()
     {
-        if (warningSign == null || warningText == null) return;
+        if (warningSign == null || warningRenderer == null) return;
 
         var camera = GetGameplayCamera();
         if (camera == null) return;
@@ -686,16 +770,92 @@ public sealed class PenguinEncounterController : MonoBehaviour
             // A TextMesh draws its readable side along local -Z.
             Quaternion.LookRotation(facadePosition - camera.transform.position, camera.transform.up));
 
+        if (warningImageTexture == null) KeepWarningClearOfGate(camera);
+
         var visible = !GamePauseOverlay.IsPaused &&
-                      Mathf.Repeat(Time.time * warningBlinkFrequency, 1f) < 0.64f;
-        if (warningRenderer != null) warningRenderer.enabled = visible;
+                      Mathf.Repeat((Time.time - warningShownAt) * Mathf.Max(0.1f, warningBlinkFrequency), 1f) < 0.64f;
+        foreach (var renderer in warningSign.GetComponentsInChildren<Renderer>(true))
+            renderer.enabled = warningImageTexture == null && visible;
+    }
+
+    private void OnGUI()
+    {
+        if (warningSign == null || warningImageTexture == null || GamePauseOverlay.IsPaused ||
+            Mathf.Repeat((Time.time - warningShownAt) * Mathf.Max(0.1f, warningBlinkFrequency), 1f) >= 0.64f) return;
+        var camera = GetGameplayCamera();
+        if (camera == null) return;
+
+        // The illustration is an overlay: its transparent lower part cannot
+        // intersect the floor and its complete bounds stay on the screen.
+        const float margin = 12f;
+        var bottomLimit = Screen.height * 0.5f - margin;
+        var topLimit = margin;
+        if (warningGateRenderer != null &&
+            TryGetScreenBounds(camera, warningGateRenderer.bounds, out var gateBounds))
+        {
+            var belowGate = Screen.height - gateBounds.yMin + 8f;
+            // Avoid the gate when enough of the upper half remains to show
+            // a useful image; otherwise prioritize keeping the image visible.
+            if (belowGate <= Screen.height * 0.25f)
+                topLimit = Mathf.Max(topLimit, belowGate);
+        }
+        var aspect = warningImageTexture.width / (float)warningImageTexture.height;
+        var maxHeight = Mathf.Max(1f, bottomLimit - topLimit);
+        var width = Mathf.Min(Screen.width * 0.70f, maxHeight * aspect);
+        var height = width / aspect;
+        var yardPoint = camera.WorldToScreenPoint(GetWarningYardPosition());
+        var targetTop = Screen.height - yardPoint.y - height * 0.5f;
+        var top = Mathf.Clamp(targetTop, topLimit, Mathf.Max(topLimit, bottomLimit - height));
+        var rect = new Rect((Screen.width - width) * 0.5f, top, width, height);
+        GUI.DrawTexture(rect, warningImageTexture, ScaleMode.ScaleToFit, true);
+    }
+
+    private void KeepWarningClearOfGate(Camera camera)
+    {
+        if (warningRenderer == null || warningGateRenderer == null ||
+            !TryGetScreenBounds(camera, warningRenderer.bounds, out var textBounds) ||
+            !TryGetScreenBounds(camera, warningGateRenderer.bounds, out var gateBounds)) return;
+        foreach (var child in warningSign.GetComponentsInChildren<Renderer>(true))
+        {
+            if (!TryGetScreenBounds(camera, child.bounds, out var part)) continue;
+            textBounds = Rect.MinMaxRect(Mathf.Min(textBounds.xMin, part.xMin),
+                Mathf.Min(textBounds.yMin, part.yMin), Mathf.Max(textBounds.xMax, part.xMax),
+                Mathf.Max(textBounds.yMax, part.yMax));
+        }
+        if (!textBounds.Overlaps(gateBounds)) return;
+
+        var screenPosition = camera.WorldToScreenPoint(warningSign.transform.position);
+        var pixelsDown = textBounds.yMax - gateBounds.yMin + 8f;
+        var shifted = camera.ScreenToWorldPoint(new Vector3(
+            screenPosition.x, screenPosition.y - pixelsDown, screenPosition.z));
+        warningSign.transform.position = shifted;
+    }
+
+    private static bool TryGetScreenBounds(Camera camera, Bounds bounds, out Rect result)
+    {
+        var min = new Vector2(float.PositiveInfinity, float.PositiveInfinity);
+        var max = new Vector2(float.NegativeInfinity, float.NegativeInfinity);
+        for (var x = 0; x < 2; x++)
+        for (var y = 0; y < 2; y++)
+        for (var z = 0; z < 2; z++)
+        {
+            var point = new Vector3(x == 0 ? bounds.min.x : bounds.max.x,
+                y == 0 ? bounds.min.y : bounds.max.y, z == 0 ? bounds.min.z : bounds.max.z);
+            var projected = camera.WorldToScreenPoint(point);
+            if (projected.z <= 0f) continue;
+            min = Vector2.Min(min, projected);
+            max = Vector2.Max(max, projected);
+        }
+        if (float.IsInfinity(min.x)) { result = default; return false; }
+        result = Rect.MinMaxRect(min.x, min.y, max.x, max.y);
+        return true;
     }
 
     private static Vector3 GetWarningYardPosition()
     {
         // Move five metres in positive Z, toward the gate. The spot remains
         // on clear central concrete and below the closest screen-pinned counter.
-        return new Vector3(0f, 0.25f, 5.6f);
+        return new Vector3(0f, 0.25f, 6.1f);
     }
 
     private void UpdateTargetMarker()
@@ -715,7 +875,14 @@ public sealed class PenguinEncounterController : MonoBehaviour
 
     private void ConfigurePenguinLandingPause()
     {
-        if (!IsPrimaryEncounterEnabledForCurrentLevel || penguinPauseConfigured || coordinator == null) return;
+        if (penguinPauseConfigured || coordinator == null) return;
+        if (LevelProgression.CurrentLevel == 2)
+        {
+            coordinator.ConfigureLevelTwoPenguinPauses(ExtraPenguinDescentDuration, targetLeadTime, 3f);
+            penguinPauseConfigured = true;
+            return;
+        }
+        if (!IsPrimaryEncounterEnabledForCurrentLevel) return;
 
         coordinator.ConfigurePenguinLandingPause(
             triggerDeliveredPackageCount,
@@ -751,6 +918,11 @@ public sealed class PenguinEncounterController : MonoBehaviour
     private void OnPackageArrived(int packageOrdinal, float arrivedAt)
     {
         TryStartLevelFiveBonusPenguin(packageOrdinal);
+        if (LevelProgression.CurrentLevel == 2)
+        {
+            TryStartLevelTwoPenguin(packageOrdinal);
+            return;
+        }
 
         // Level-five penguins are intentionally independent bonuses; they
         // must not run the normal landing-pause planner.
@@ -786,32 +958,53 @@ public sealed class PenguinEncounterController : MonoBehaviour
         }
     }
 
-    private void UpdateLevelTwoPenguins()
+    private void TryPreannounceLevelTwoWarning()
     {
-        if (forkliftLoadArea == null || penguinPrefab == null) return;
-        foreach (var threshold in new[] { 5, 15 })
-        {
-            if (forkliftLoadArea.CapturedPackageCount < threshold ||
-                spawnedLevelTwoPenguins.Contains(threshold)) continue;
-            var position = FindLevelFiveBonusLandingPosition();
-            if (!position.HasValue) continue;
-            spawnedLevelTwoPenguins.Add(threshold);
-            StartCoroutine(DropLevelTwoPenguin(position.Value, threshold));
-        }
+        if (levelTwoWarningPreannounced || coordinator == null || penguinPrefab == null ||
+            coordinator.DeliveredPackageCount >= 5 ||
+            !coordinator.TryGetExpectedArrivalTime(5, out var arrival)) return;
+        // Catching can happen during the falling animation, so start one
+        // second before the earliest possible catch rather than floor contact.
+        var startsAt = arrival - ConveyorPackageMover.DropDuration - 1f;
+        if (Time.time < startsAt) return;
+        levelTwoWarningPreannounced = true;
+        if (warningSign == null) CreateWarningSign();
+    }
+
+    private void TryStartLevelTwoPenguin(int packageOrdinal)
+    {
+        if ((packageOrdinal != 5 && packageOrdinal != 15) ||
+            spawnedLevelTwoPenguins.Contains(packageOrdinal) || penguinPrefab == null) return;
+        var position = FindLevelFiveBonusLandingPosition();
+        if (!position.HasValue) return;
+        spawnedLevelTwoPenguins.Add(packageOrdinal);
+        StartCoroutine(DropLevelTwoPenguin(position.Value, packageOrdinal));
     }
 
     private IEnumerator DropLevelTwoPenguin(Vector3 position, int threshold)
     {
         if (threshold == 5)
         {
-            CreateWarningSign();
+            levelTwoWarningPreannounced = true;
+            if (warningSign == null) CreateWarningSign();
             yield return new WaitForSeconds(targetLeadTime);
-            DestroyRuntime(warningSign);
-            warningSign = null;
-            warningText = null;
-            warningRenderer = null;
+            if (warningSign != null)
+                StartCoroutine(FinishWarningCycle(warningSign));
         }
         yield return StartCoroutine(DropLevelFiveBonusPenguin(position, threshold));
+    }
+
+    private IEnumerator FinishWarningCycle(GameObject sign)
+    {
+        var frequency = Mathf.Max(0.1f, warningBlinkFrequency);
+        var phase = Mathf.Repeat((Time.time - warningShownAt) * frequency, 1f);
+        var remaining = (1f - phase) / frequency;
+        yield return new WaitForSeconds(remaining);
+        if (sign != warningSign) yield break;
+        DestroyRuntime(sign);
+        warningSign = null;
+        warningText = null;
+        warningRenderer = null;
     }
 
     private void TryStartLevelFiveBonusPenguin(int packageOrdinal)
@@ -1097,7 +1290,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
             jumpStart.x + escapeDirection.x * 3.2f,
             Mathf.Max(jumpStart.y + 2.4f, FindHighestHallRoofY() + 2.0f),
             jumpStart.z + escapeDirection.z * 3.2f);
-        yield return StartCoroutine(MoveBonusPenguin(bonusPenguin, jumpStart, jumpApex, escapeJumpDuration, baseRotation, escapeDirection));
+        yield return StartCoroutine(MoveBonusPenguin(bonusPenguin, jumpStart, jumpApex, escapeJumpDuration, baseRotation, escapeDirection, false, Vector3.zero));
 
         if (bonusPenguin == null)
         {
@@ -1105,6 +1298,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
         }
 
         SetParachuteVisible(bonusPenguin.transform, true);
+        StartCoroutine(AnimateParachuteOpening(bonusPenguin.transform));
         var grass = GameObject.Find("Exterior_Grass_Ground");
         var edgeX = -side * 98f;
         if (grass != null && TryGetActiveRendererBounds(grass.transform, out var grassBounds))
@@ -1113,7 +1307,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
         }
 
         var glideDestination = new Vector3(edgeX, groundedPosition.y + 0.5f, jumpApex.z + 4.2f);
-        yield return StartCoroutine(MoveBonusPenguin(bonusPenguin, jumpApex, glideDestination, escapeGlideDuration, baseRotation, escapeDirection));
+        yield return StartCoroutine(MoveBonusPenguin(bonusPenguin, jumpApex, glideDestination, escapeGlideDuration, baseRotation, escapeDirection, true, (jumpApex - jumpStart) / Mathf.Max(0.01f, escapeJumpDuration)));
         if (bonusPenguin != null)
         {
             DestroyRuntime(bonusPenguin);
@@ -1126,14 +1320,18 @@ public sealed class PenguinEncounterController : MonoBehaviour
         Vector3 destination,
         float duration,
         Quaternion baseRotation,
-        Vector3 facing)
+        Vector3 facing,
+        bool gliding,
+        Vector3 initialVelocity)
     {
         var elapsed = 0f;
         while (elapsed < duration && bonusPenguin != null)
         {
             elapsed += Time.deltaTime;
-            var progress = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / Mathf.Max(0.01f, duration)));
-            bonusPenguin.transform.position = Vector3.Lerp(start, destination, progress);
+            var progress = Mathf.Clamp01(elapsed / Mathf.Max(0.01f, duration));
+            bonusPenguin.transform.position = gliding
+                ? GetGlidePosition(start, destination, initialVelocity, progress, duration)
+                : GetJumpPosition(start, destination, progress);
             bonusPenguin.transform.rotation = Quaternion.LookRotation(facing, Vector3.up) * baseRotation;
             yield return null;
         }
@@ -1538,6 +1736,66 @@ public sealed class PenguinEncounterController : MonoBehaviour
         }
 
         return hasBounds;
+    }
+
+    private static Vector3 GetJumpPosition(Vector3 start, Vector3 apex, float progress)
+    {
+        var position = Vector3.Lerp(start, apex, progress);
+        var heightProgress = 1f - (1f - progress) * (1f - progress);
+        position.y = Mathf.Lerp(start.y, apex.y, heightProgress);
+        return position;
+    }
+
+    private static Vector3 GetGlidePosition(Vector3 start, Vector3 end, Vector3 velocity, float progress, float duration)
+    {
+        var t = Mathf.Clamp01(progress);
+        var t2 = t * t;
+        var t3 = t2 * t;
+        velocity.y = 0f;
+        var tangent = velocity * duration;
+        var position = (2f * t3 - 3f * t2 + 1f) * start +
+            (t3 - 2f * t2 + t) * tangent + (-2f * t3 + 3f * t2) * end;
+        position.y = Mathf.Lerp(start.y, end.y, t3);
+        return position;
+    }
+
+    private IEnumerator AnimateParachuteOpening(Transform root)
+    {
+        var parts = new List<Transform>();
+        var scales = new List<Vector3>();
+        foreach (var part in root.GetComponentsInChildren<Transform>(true))
+        {
+            if (part == root) continue;
+            var name = part.name.ToLowerInvariant();
+            if (!name.Contains("parachute") && !name.Contains("canopy") && !name.Contains("line")) continue;
+            var parent = part.parent;
+            var nested = false;
+            while (parent != null && parent != root)
+            {
+                var parentName = parent.name.ToLowerInvariant();
+                if (parentName.Contains("parachute") || parentName.Contains("canopy") || parentName.Contains("line"))
+                {
+                    nested = true;
+                    break;
+                }
+                parent = parent.parent;
+            }
+            if (nested) continue;
+            parts.Add(part);
+            scales.Add(part.localScale);
+        }
+        const float duration = 0.4f;
+        var elapsed = 0f;
+        while (elapsed < duration && root != null)
+        {
+            var scale = Mathf.Lerp(0.3f, 1f, Mathf.SmoothStep(0f, 1f, elapsed / duration));
+            for (var i = 0; i < parts.Count; i++)
+                if (parts[i] != null) parts[i].localScale = scales[i] * scale;
+            yield return null;
+            elapsed += Time.deltaTime;
+        }
+        for (var i = 0; i < parts.Count; i++)
+            if (parts[i] != null) parts[i].localScale = scales[i];
     }
 
     private static void SetParachuteVisible(Transform root, bool visible)

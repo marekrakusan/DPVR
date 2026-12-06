@@ -34,6 +34,7 @@ public sealed class FactoryAudioController : MonoBehaviour
 
     public bool playAmbientMusic = true;
     [Range(0f, 1f)] public float ambientVolume = 0.045f;
+    [Range(0f, 1f)] public float conveyorVolume = 0.10f;
     [Range(0f, 1f)] public float packageCatchVolume = 0.16f;
     [Range(0f, 1f)] public float packageDropVolume = 0.22f;
     [Range(0f, 1f)] public float truckLoadVolume = 0.24f;
@@ -43,6 +44,12 @@ public sealed class FactoryAudioController : MonoBehaviour
 
     private static FactoryAudioController instance;
     private AudioSource ambientSource;
+    private AudioSource conveyorSource;
+    private AudioClip conveyorClip;
+    private bool conveyorActive;
+    private bool conveyorPaused;
+    private bool conveyorFading;
+    private float conveyorFadeElapsed;
     private bool finaleAudioActive;
     private AudioSource effectsSource;
     private AudioSource truckEngineSource;
@@ -62,6 +69,27 @@ public sealed class FactoryAudioController : MonoBehaviour
     // still fades according to its authored road departure, independent of
     // how far the player has zoomed the camera.
     private float truckDepartureVolumeMultiplier = 1f;
+
+    public static void StartConveyorSound()
+    {
+        var controller = FindController();
+        if (controller == null || controller.conveyorActive ||
+            controller.conveyorSource == null || controller.conveyorClip == null) return;
+        controller.conveyorSource.clip = controller.conveyorClip;
+        controller.conveyorSource.volume = controller.conveyorVolume;
+        controller.conveyorSource.Play();
+        controller.conveyorActive = true;
+        controller.conveyorFading = false;
+        controller.conveyorPaused = false;
+    }
+
+    public static void FadeOutConveyorSound()
+    {
+        var controller = FindController();
+        if (controller == null || !controller.conveyorActive || controller.conveyorFading) return;
+        controller.conveyorFadeElapsed = 0f;
+        controller.conveyorFading = true;
+    }
 
     public static void PlayPackageCaught()
     {
@@ -173,6 +201,8 @@ public sealed class FactoryAudioController : MonoBehaviour
         }
 
         ambientSource = CreateSource(true);
+        conveyorSource = CreateSource(true);
+        conveyorClip = Resources.Load<AudioClip>("Audio/ConveyorFactoryLoop");
         effectsSource = CreateSource(false);
         truckEngineSource = CreateSource(true);
         truckReverseBeepSource = CreateSource(true);
@@ -196,6 +226,26 @@ public sealed class FactoryAudioController : MonoBehaviour
         ambientSource.clip = ambienceClip;
         ambientSource.volume = ambientVolume;
         ambientSource.Play();
+    }
+
+    private void Update()
+    {
+        if (!conveyorActive || conveyorSource == null) return;
+        var shouldPause = GamePauseOverlay.IsPaused || Time.timeScale <= 0f;
+        if (shouldPause != conveyorPaused)
+        {
+            if (shouldPause) conveyorSource.Pause();
+            else conveyorSource.UnPause();
+            conveyorPaused = shouldPause;
+        }
+        if (shouldPause || !conveyorFading) return;
+
+        conveyorFadeElapsed += Time.deltaTime;
+        conveyorSource.volume = conveyorVolume * (1f - Mathf.Clamp01(conveyorFadeElapsed / 5f));
+        if (conveyorFadeElapsed < 5f) return;
+        conveyorSource.Stop();
+        conveyorActive = false;
+        conveyorFading = false;
     }
 
     private void OnValidate()

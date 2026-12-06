@@ -27,8 +27,8 @@ public sealed class BombHazardController : MonoBehaviour
     // A strike can clip a wheel, mast or fork tip rather than landing at the
     // transform pivot. Give the entire visible vehicle a modest safety
     // margin so every genuine edge hit costs speed.
-    private const float ForkliftImpactPadding = 0.65f;
-    private const float DirectForkliftHitRadius = 1.55f;
+    private const float ForkliftImpactPadding = 1.30f;
+    private const float DirectForkliftHitRadius = 3.10f;
     private const float BombHitSpeedPenalty = 0.05f;
     // Ordinary Level-5 strikes may blanket the yard and roofs, but they must
     // never select either delivery truck.  The dedicated failure strike is

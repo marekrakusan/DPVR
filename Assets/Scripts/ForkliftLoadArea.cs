@@ -79,6 +79,7 @@ public sealed class ForkliftLoadArea : MonoBehaviour
     private void Awake()
     {
         EnsureLoadAnchor();
+        DarkenForkTines();
         CacheLiftRestPose();
 
         // A reward unlocked in an earlier level belongs to the whole current
@@ -86,6 +87,24 @@ public sealed class ForkliftLoadArea : MonoBehaviour
         if (LevelProgression.HasFullLoadForkliftReward)
         {
             ApplyFullLoadReward();
+        }
+    }
+
+    private void DarkenForkTines()
+    {
+        var block = new MaterialPropertyBlock();
+        var color = new Color(0.13f, 0.16f, 0.19f, 1f);
+        foreach (var renderer in GetComponentsInChildren<Renderer>(true))
+        {
+            var part = renderer.gameObject.name;
+            if (!part.StartsWith("Fork heel", System.StringComparison.OrdinalIgnoreCase) &&
+                !part.StartsWith("Fork tine", System.StringComparison.OrdinalIgnoreCase) &&
+                !part.StartsWith("Fork tip", System.StringComparison.OrdinalIgnoreCase)) continue;
+            renderer.GetPropertyBlock(block);
+            block.SetColor("_BaseColor", color);
+            block.SetColor("_Color", color);
+            renderer.SetPropertyBlock(block);
+            block.Clear();
         }
     }
 

@@ -48,7 +48,7 @@ public sealed class GamePauseOverlay : MonoBehaviour
             return;
         }
 
-        if (IsPaused && keyboard.spaceKey.wasPressedThisFrame)
+        if (IsPaused && LevelProgression.RemainingLives > 0 && keyboard.spaceKey.wasPressedThisFrame)
         {
             RestartCurrentLevel();
         }
@@ -80,6 +80,7 @@ public sealed class GamePauseOverlay : MonoBehaviour
 
     private void RestartCurrentLevel()
     {
+        if (LevelProgression.RemainingLives <= 0) return;
         IsPaused = false;
         Time.timeScale = 1f;
         LevelProgression.RegisterManualRestart();
@@ -125,23 +126,28 @@ public sealed class GamePauseOverlay : MonoBehaviour
             padding = new RectOffset(12, 12, 8, 8),
         };
 
-        DrawDarkPanel(new Rect(centreX - width * 0.5f - 24f, centreY - 140f, width + 48f, 326f));
+        const float buttonWidth = 270f;
+        const float sidePadding = 26f;
+        var panelWidth = buttonWidth + sidePadding * 2f;
+        var panel = new Rect(centreX - panelWidth * 0.5f, centreY - 140f, panelWidth, 326f);
+        DrawDarkPanel(panel);
 
         GUI.Label(new Rect(centreX - width * 0.5f, centreY - 116f, width, 72f), pausedLabel, headlineStyle);
         var continueRect = new Rect(centreX - 135f, centreY - 22f, 270f, 48f);
         var restartRect = new Rect(centreX - 135f, centreY + 42f, 270f, 48f);
-        var menuRect = new Rect(centreX - 135f, centreY + 106f, 270f, 48f);
+        var menuRect = new Rect(centreX - 135f, centreY + (LevelProgression.RemainingLives > 0 ? 106f : 42f), 270f, 48f);
 
         if (GUI.Button(continueRect, continueLabel, buttonStyle))
         {
             ContinueGame();
         }
 
-        if (GUI.Button(restartRect, restartLabel, buttonStyle))
+        if (LevelProgression.RemainingLives > 0 && GUI.Button(restartRect, restartLabel, buttonStyle))
         {
             RestartCurrentLevel();
         }
         if (GUI.Button(menuRect, mainMenuLabel, buttonStyle)) MainMenu();
+        GameSoundToggle.Draw(new Rect(menuRect.xMax - 80f, panel.yMax - 27f, 80f, 21f));
     }
 
     private static void DrawDarkPanel(Rect rect)

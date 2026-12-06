@@ -7,7 +7,7 @@ using UnityEngine;
 public sealed class ConveyorPackageMover : MonoBehaviour
 {
     /// <summary>Length of the visible vertical fall after a parcel reaches its end point.</summary>
-    public const float DropDuration = 0.42f;
+    public static float DropDuration => 0.42f / LevelProgression.ParcelSpeedFactor;
 
     private Transform[] waypoints;
     private int nextWaypoint;
@@ -58,62 +58,76 @@ public sealed class ConveyorPackageMover : MonoBehaviour
 
         if (isDropping)
         {
-            dropProgress += Time.deltaTime / DropDuration;
-            var target = new Vector3(dropStart.x, groundY, dropStart.z);
-            transform.position = Vector3.Lerp(dropStart, target, Mathf.SmoothStep(0f, 1f, dropProgress));
+            UpdateDrop(Time.deltaTime);
+            return;
+        }
 
-            // The forklift may drive beneath the discharge zone at any time
-            // during the fall. If its fork footprint covers this point, the
-            // same parcel becomes part of the load instead of reaching ground.
-            if (ForkliftLoadArea.TryCatchFallingPackage(gameObject, dropStart))
+        var remainingDistance = speed * Time.deltaTime;
+        while (nextWaypoint < waypoints.Length)
+        {
+            var targetWaypoint = waypoints[nextWaypoint].position;
+            var distance = Vector3.Distance(transform.position, targetWaypoint);
+            if (distance > remainingDistance)
+            {
+                transform.position = Vector3.MoveTowards(transform.position, targetWaypoint, remainingDistance);
+                return;
+            }
+
+            transform.position = targetWaypoint;
+            remainingDistance -= distance;
+            if (nextWaypoint < waypoints.Length - 1)
+            {
+                nextWaypoint++;
+                PrepareDiverterIfNeeded();
+                continue;
+            }
+
+            dropStart = transform.position;
+            isDropping = true;
+            if (speed > 0f && remainingDistance > 0f) UpdateDrop(remainingDistance / speed);
+            return;
+        }
+    }
+
+    private void UpdateDrop(float elapsed)
+    {
+        dropProgress += elapsed / DropDuration;
+        var target = new Vector3(dropStart.x, groundY, dropStart.z);
+        transform.position = Vector3.Lerp(dropStart, target, Mathf.SmoothStep(0f, 1f, dropProgress));
+
+        // The forklift may drive beneath the discharge zone at any time
+        // during the fall. If its fork footprint covers this point, the
+        // same parcel becomes part of the load instead of reaching ground.
+        if (ForkliftLoadArea.TryCatchFallingPackage(gameObject, dropStart))
+        {
+            NotifyArrival();
+            enabled = false;
+            return;
+        }
+
+        if (dropProgress >= 1f)
+        {
+            // The hidden boxin code counts even a parcel which reached
+            // the ground. It is deliberately evaluated here, after the
+            // full visible fall, rather than replacing ordinary physical
+            // catches during the descent.
+            if (LevelProgression.IsBoxInEnabled &&
+                ForkliftLoadArea.TryCountBoxInPackage(gameObject))
             {
                 NotifyArrival();
                 enabled = false;
                 return;
             }
 
-            if (dropProgress >= 1f)
-            {
-                // The hidden boxin code counts even a parcel which reached
-                // the ground. It is deliberately evaluated here, after the
-                // full visible fall, rather than replacing ordinary physical
-                // catches during the descent.
-                if (LevelProgression.IsBoxInEnabled &&
-                    ForkliftLoadArea.TryCountBoxInPackage(gameObject))
-                {
-                    NotifyArrival();
-                    enabled = false;
-                    return;
-                }
-
-                // This path is reached only when the forklift did not catch
-                // the parcel above the marked landing zone.
-                FactoryAudioController.PlayPackageDropped();
-                NotifyArrival();
-                Destroy(gameObject, 5f);
-                enabled = false;
-            }
-
-            return;
+            // This path is reached only when the forklift did not catch
+            // the parcel above the marked landing zone.
+            FactoryAudioController.PlayPackageDropped();
+            NotifyArrival();
+            Destroy(gameObject, 5f);
+            enabled = false;
         }
 
-        var targetWaypoint = waypoints[nextWaypoint].position;
-        transform.position = Vector3.MoveTowards(transform.position, targetWaypoint, speed * Time.deltaTime);
-
-        if ((transform.position - targetWaypoint).sqrMagnitude > 0.0001f)
-        {
-            return;
-        }
-
-        if (nextWaypoint < waypoints.Length - 1)
-        {
-            nextWaypoint++;
-            PrepareDiverterIfNeeded();
-            return;
-        }
-
-        dropStart = transform.position;
-        isDropping = true;
+        return;
     }
 
     private void NotifyArrival()

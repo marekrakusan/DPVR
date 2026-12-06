@@ -15,6 +15,16 @@ public sealed class ForkliftController : MonoBehaviour
 
     private float lockedHeight;
     private CharacterController collisionController;
+    private AudioSource engineSource;
+    private AudioSource nextEngineSource;
+    private const float EngineLoopCrossfade = 0.25f;
+    private bool engineCrossfading;
+    private float engineCrossfadeElapsed;
+    private float engineLevel = 0.034f;
+    private float enginePitch = 0.85f;
+    private bool engineStarted;
+    private bool enginePaused;
+    private Vector3 previousAudioPosition;
     // The penguin encounter grants a round-local bonus. It is deliberately
     // kept off LevelProgression, so every new/restarted level begins fairly.
     private float penguinSpeedMultiplier = 1f;
@@ -28,6 +38,109 @@ public sealed class ForkliftController : MonoBehaviour
         movementSpeed *= LevelProgression.ForkliftSpeedMultiplier;
         lockedHeight = transform.position.y;
         collisionController = GetComponent<CharacterController>();
+        var engineClip = Resources.Load<AudioClip>("Audio/ForkliftMotorLoop");
+        if (engineClip != null)
+        {
+            engineSource = gameObject.AddComponent<AudioSource>();
+            engineSource.playOnAwake = false;
+            engineSource.loop = false;
+            engineSource.spatialBlend = 0f;
+            engineSource.clip = engineClip;
+            engineSource.volume = engineLevel;
+            engineSource.pitch = enginePitch;
+            nextEngineSource = gameObject.AddComponent<AudioSource>();
+            nextEngineSource.playOnAwake = false;
+            nextEngineSource.loop = false;
+            nextEngineSource.spatialBlend = 0f;
+            nextEngineSource.clip = engineClip;
+            nextEngineSource.volume = 0f;
+            nextEngineSource.pitch = enginePitch;
+        }
+        previousAudioPosition = transform.position;
+    }
+
+    private void OnEnable()
+    {
+        previousAudioPosition = transform.position;
+    }
+
+    private void OnDisable()
+    {
+        if (engineSource != null) engineSource.Stop();
+        if (nextEngineSource != null) nextEngineSource.Stop();
+        engineCrossfading = false;
+        engineCrossfadeElapsed = 0f;
+        engineStarted = false;
+        enginePaused = false;
+    }
+
+    private void LateUpdate()
+    {
+        if (engineSource == null) return;
+        var paused = LevelProgression.IsMainMenuVisible || GamePauseOverlay.IsPaused || Time.timeScale <= 0f;
+        if (paused)
+        {
+            if (engineStarted && !enginePaused)
+            {
+                engineSource.Pause();
+                if (engineCrossfading) nextEngineSource.Pause();
+                enginePaused = true;
+            }
+            previousAudioPosition = transform.position;
+            return;
+        }
+
+        if (!engineStarted)
+        {
+            engineSource.Play();
+            engineStarted = true;
+        }
+        else if (enginePaused)
+        {
+            engineSource.UnPause();
+            if (engineCrossfading) nextEngineSource.UnPause();
+            enginePaused = false;
+        }
+
+        var displacement = transform.position - previousAudioPosition;
+        displacement.y = 0f;
+        previousAudioPosition = transform.position;
+        var speed = displacement.magnitude / Mathf.Max(Time.deltaTime, 0.0001f);
+        var movement = Mathf.Clamp01(speed / Mathf.Max(0.1f, movementSpeed));
+        engineLevel = Mathf.MoveTowards(engineLevel, Mathf.Lerp(0.034f, 0.17f, movement), Time.deltaTime * 0.5f);
+        enginePitch = Mathf.MoveTowards(enginePitch, Mathf.Lerp(0.85f, 1.15f, movement), Time.deltaTime * 0.8f);
+        engineSource.pitch = enginePitch;
+        nextEngineSource.pitch = enginePitch;
+
+        // Overlap the end with the beginning so MP3 boundary silence never
+        // briefly interrupts the engine. Both sources share the same pitch.
+        var remaining = engineSource.clip.length - engineSource.time;
+        if (!engineCrossfading && (!engineSource.isPlaying || remaining <= EngineLoopCrossfade * enginePitch))
+        {
+            nextEngineSource.volume = 0f;
+            nextEngineSource.Play();
+            engineCrossfadeElapsed = 0f;
+            engineCrossfading = true;
+        }
+        if (engineCrossfading)
+        {
+            engineCrossfadeElapsed += Time.deltaTime;
+            var blend = Mathf.Clamp01(engineCrossfadeElapsed / EngineLoopCrossfade);
+            engineSource.volume = engineLevel * (1f - blend);
+            nextEngineSource.volume = engineLevel * blend;
+            if (blend >= 1f)
+            {
+                engineSource.Stop();
+                var previous = engineSource;
+                engineSource = nextEngineSource;
+                nextEngineSource = previous;
+                engineCrossfading = false;
+            }
+        }
+        else
+        {
+            engineSource.volume = engineLevel;
+        }
     }
 
     private void Update()

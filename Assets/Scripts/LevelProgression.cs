@@ -65,13 +65,28 @@ public static class LevelProgression
         }
     }
 
-    // Level 1 adopts the former Level-2 tempo. Each following level becomes
-    // another 25% faster, while its fall-delay window becomes 25% shorter.
-    public static float ForkliftSpeedMultiplier =>
-        FirstLevelSpeedMultiplier * Mathf.Pow(PerLevelSpeedMultiplier, currentLevel - 1);
-    public static float ConveyorSpeedMultiplier => ForkliftSpeedMultiplier;
+    // The first level uses the previous Level 2 tempo. Level 2 is a
+    // further 5% faster; later levels retain their existing settings.
+    private static float BaseLevelSpeedMultiplier =>
+        currentLevel <= 2
+            ? FirstLevelSpeedMultiplier * PerLevelSpeedMultiplier * (currentLevel == 2 ? 1.05f : 1f)
+            : FirstLevelSpeedMultiplier * Mathf.Pow(PerLevelSpeedMultiplier, currentLevel - 1);
+    public static float ForkliftSpeedMultiplier => BaseLevelSpeedMultiplier * (currentLevel == 2 ? 1.05f * 0.95f : currentLevel == 3 ? 1.10f : 1f);
+    public static float ParcelSpeedFactor => currentLevel >= 2 ? 0.95f : 1f;
+    public static float ConveyorSpeedMultiplier => BaseLevelSpeedMultiplier * ParcelSpeedFactor;
     public static float FallDelayMultiplier =>
-        FirstLevelDelayMultiplier * Mathf.Pow(PerLevelDelayMultiplier, currentLevel - 1);
+        currentLevel <= 2
+            ? FirstLevelDelayMultiplier * PerLevelDelayMultiplier * (currentLevel == 2 ? 0.95f : 1f)
+            : FirstLevelDelayMultiplier * Mathf.Pow(PerLevelDelayMultiplier, currentLevel - 1);
+
+    // Subtract from both ends of the ordinary fall interval in levels 2–4.
+    public static float FallIntervalReduction => currentLevel switch
+    {
+        2 => 1f,
+        3 => 0.75f,
+        4 => 0.5625f,
+        _ => 0f
+    };
 
     public static void Advance()
     {

@@ -15,7 +15,7 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
     private const float FallSafetyMargin = 0.25f;
     private const int MaximumConsecutivePackagesPerBranch = 2;
     private const int MaximumConsecutivePackagesPerSide = 5;
-    private const int FirstLevelMaximumSameRoutePairs = 7;
+    private const int FirstLevelMaximumSameRoutePairs = 5;
     private const int PhysicalBranchCount = 4;
     private const float MinimumPackagesPerBranchShare = 0.20f;
     private const float MaximumPackagesPerBranchShare = 0.30f;
@@ -23,6 +23,8 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
     // it gives the scheduler room to reserve the penguin's landing window
     // while never asking a parcel already on a belt to stop.
     private const float PenguinPauseSchedulingSlack = 3f;
+    private const float LevelTwoPreLandingQuietSeconds = 1f;
+    private const float LevelTwoLatestParcelLeadSeconds = 3f;
     // A complete round is planned before the first package leaves its
     // loading window. Retrying a random plan here prevents a locally valid
     // choice from later leaving no legal route for package 30.
@@ -55,7 +57,10 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
     private ConveyorBranch lastScheduledBranch;
     private int scheduledSideRun;
     private int scheduledRouteRun;
+    private int scheduledLandingPlaneRun;
     private int scheduledSameRoutePairCount;
+    private int scheduledDiagonalTransitions;
+    private bool previousTransitionWasDiagonal;
     private int maximumSameRoutePairCount;
     private int reservedPackageCount;
     private readonly int[] reservedPackagesPerPhysicalBranch = new int[PhysicalBranchCount];
@@ -63,6 +68,8 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
     private int maximumPackagesPerPhysicalBranch;
     private bool enforcePhysicalBranchQuotas;
     private bool penguinPauseConfigured;
+    private bool levelTwoPenguinPauses;
+    private float levelTwoFirstPenguinWarning;
     private int penguinPauseTriggerPackageCount;
     private float penguinLandingDelayAfterTrigger;
     private float penguinLowerConveyorPause;
@@ -100,9 +107,9 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
         // The active level shortens the fall spacing before Start plans the
         // first route, so every scheduled departure uses its own cadence.
         var delayMultiplier = LevelProgression.FallDelayMultiplier;
-        minimumDelayBetweenFalls *= delayMultiplier;
-        maximumDelayBetweenFalls *= delayMultiplier;
-        // Level 1 allows seven pairs of consecutive packages on one
+        minimumDelayBetweenFalls = Mathf.Max(0.1f, (minimumDelayBetweenFalls * delayMultiplier - LevelProgression.FallIntervalReduction) / LevelProgression.ParcelSpeedFactor);
+        maximumDelayBetweenFalls = Mathf.Max(minimumDelayBetweenFalls, (maximumDelayBetweenFalls * delayMultiplier - LevelProgression.FallIntervalReduction) / LevelProgression.ParcelSpeedFactor);
+        // Level 1 allows five pairs of consecutive packages on one
         // physical route. Every next level lowers that total by one.
         maximumSameRoutePairCount = Mathf.Max(
             0,
@@ -183,6 +190,13 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
     /// It is configured in the encounter's Awake method, before this
     /// coordinator begins preplanning departures in Start.
     /// </summary>
+    public void ConfigureLevelTwoPenguinPauses(float descentSeconds, float warningSeconds, float pauseSeconds)
+    {
+        levelTwoPenguinPauses = true;
+        levelTwoFirstPenguinWarning = Mathf.Max(0f, warningSeconds);
+        ConfigurePenguinLandingPause(5, descentSeconds, pauseSeconds, pauseSeconds);
+    }
+
     public void ConfigurePenguinLandingPause(
         int triggerDeliveredPackageCount,
         float landingDelayAfterTrigger,
@@ -235,11 +249,13 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
 
     private void Update()
     {
+        if (LevelProgression.IsMainMenuVisible || GamePauseOverlay.IsPaused || Time.timeScale <= 0f) return;
         while (scheduledPackages.Count > 0 && Time.time >= scheduledPackages[0].dispatchTime)
         {
             var package = scheduledPackages[0];
             scheduledPackages.RemoveAt(0);
             package.spawner.SpawnReservedPackage(package.path, package.branch, package.packageNumber);
+            if (DispatchedPackageCount == 0) FactoryAudioController.StartConveyorSound();
             lastActualDispatchTime = Time.time;
             DispatchedPackageCount++;
         }
@@ -282,7 +298,10 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
         lastScheduledBranch = ConveyorBranch.A;
         scheduledSideRun = 0;
         scheduledRouteRun = 0;
+        scheduledLandingPlaneRun = 0;
         scheduledSameRoutePairCount = 0;
+        scheduledDiagonalTransitions = 0;
+        previousTransitionWasDiagonal = false;
         reservedPackageCount = 0;
         System.Array.Clear(reservedPackagesPerPhysicalBranch, 0, reservedPackagesPerPhysicalBranch.Length);
         penguinPauseReserved = false;
@@ -347,6 +366,12 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
         }
 
         var hadSchedule = hasSchedule;
+        var isDiagonal = hadSchedule && IsDiagonalTransition(choice.spawner, choice.branch);
+        if (LevelProgression.CurrentLevel >= 2 && isDiagonal) scheduledDiagonalTransitions++;
+        previousTransitionWasDiagonal = isDiagonal;
+        var samePlane = hadSchedule && lastScheduledSpawner != null &&
+            choice.spawner.IsLowerBranch(choice.branch) == lastScheduledSpawner.IsLowerBranch(lastScheduledBranch);
+        scheduledLandingPlaneRun = samePlane ? scheduledLandingPlaneRun + 1 : 1;
         var createdSameRoutePair = hadSchedule &&
                                    choice.spawner == lastScheduledSpawner &&
                                    choice.branch == lastScheduledBranch;
@@ -421,6 +446,12 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
         return choice.spawner.GetTravelTime(path);
     }
 
+    private bool IsDiagonalTransition(ConveyorBoxSpawner spawner, ConveyorBranch branch)
+    {
+        return hasSchedule && lastScheduledSpawner != null && spawner != lastScheduledSpawner &&
+            spawner.IsLowerBranch(branch) != lastScheduledSpawner.IsLowerBranch(lastScheduledBranch);
+    }
+
     private void AddValidChoices(ConveyorBoxSpawner spawner, List<RouteChoice> choices)
     {
         AddValidChoice(spawner, ConveyorBranch.A, choices);
@@ -436,6 +467,14 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
         {
             return;
         }
+
+        if (LevelProgression.CurrentLevel == 2 && previousTransitionWasDiagonal &&
+            IsDiagonalTransition(spawner, branch)) return;
+        if (LevelProgression.CurrentLevel >= 3 && scheduledDiagonalTransitions >= 1 &&
+            IsDiagonalTransition(spawner, branch)) return;
+
+        if (hasSchedule && lastScheduledSpawner != null && scheduledLandingPlaneRun >= 4 &&
+            spawner.IsLowerBranch(branch) == lastScheduledSpawner.IsLowerBranch(lastScheduledBranch)) return;
 
         if (!CanReservePhysicalBranch(spawner, branch))
         {
@@ -457,9 +496,7 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
             return;
         }
 
-        // A route may form a pair but not a triple. Count those pairs over
-        // the whole round so Level 1 permits at most seven, Level 2 six,
-        // down to three in Level 5.
+        // A route may form a pair but not a triple; the level sets its pair limit.
         if (repeatsPreviousPhysicalRoute && scheduledRouteRun == 1 &&
             scheduledSameRoutePairCount >= maximumSameRoutePairCount)
         {
@@ -493,20 +530,70 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
             var maximumFallDelay = Mathf.Max(minimumFallDelay, maximumDelayBetweenFalls);
             var earliestFall = lastScheduledFallTime + minimumFallDelay;
             var latestFall = lastScheduledFallTime + maximumFallDelay;
+            if (LevelProgression.CurrentLevel == 2)
+            {
+                var targetDelay = (minimumFallDelay + maximumFallDelay) * 0.5f;
+                earliestFall = lastScheduledFallTime + Mathf.Max(minimumFallDelay, targetDelay - 0.4f);
+                var extra = IsDiagonalTransition(spawner, branch) ? 1f : 0.4f;
+                latestFall = lastScheduledFallTime + targetDelay + extra;
+            }
 
             // The special interval is based on the future parcel's actual
             // physical route. The penguin lands four seconds after parcel
             // fifteen arrives; from that landing there are five seconds on
             // either conveyor before this next fall.
-            if (IsSchedulingFirstPostPenguinPackage())
+            if (!levelTwoPenguinPauses && IsSchedulingFirstPostPenguinPackage())
             {
                 var pauseDuration = GetPenguinPauseDuration(spawner, branch);
+                var landingDelay = penguinLandingDelayAfterTrigger +
+                    (levelTwoPenguinPauses && reservedPackageCount == 5 ? levelTwoFirstPenguinWarning : 0f);
                 var requiredGap = ConveyorPackageMover.DropDuration +
-                                  penguinLandingDelayAfterTrigger +
+                                  landingDelay +
                                   pauseDuration +
                                   FallSafetyMargin;
                 earliestFall = lastScheduledFallTime + Mathf.Max(minimumFallDelay, requiredGap);
                 latestFall = earliestFall + PenguinPauseSchedulingSlack;
+            }
+
+            var retryAfterQuiet = float.NegativeInfinity;
+            var mustFallDuringDescent = levelTwoPenguinPauses &&
+                (reservedPackageCount == 6 || reservedPackageCount == 15);
+            var descentTrigger = reservedPackageCount == 6 ? 5 : 15;
+            if (mustFallDuringDescent && expectedArrivalTimes.TryGetValue(descentTrigger, out var triggerTime))
+            {
+                var warning = descentTrigger == 5 ? levelTwoFirstPenguinWarning : 0f;
+                var earliestLanding = triggerTime - ConveyorPackageMover.DropDuration + warning + penguinLandingDelayAfterTrigger;
+                // Make one parcel fall during descent, close to landing,
+                // while leaving a short clear interval immediately before it.
+                earliestFall = Mathf.Max(earliestFall, triggerTime + warning,
+                    earliestLanding - LevelTwoLatestParcelLeadSeconds);
+                latestFall = Mathf.Min(latestFall, earliestLanding -
+                    LevelTwoPreLandingQuietSeconds - DispatchSchedulingTolerance);
+                if (latestFall < earliestFall) return;
+            }
+            if (levelTwoPenguinPauses)
+            {
+                // The trigger parcel may be caught before reaching the floor.
+                // Reserve the quiet window for the full range of possible
+                // touchdown times, while allowing falls before that window.
+                foreach (var trigger in new[] { 5, 15 })
+                {
+                    if (!expectedArrivalTimes.TryGetValue(trigger, out var triggerArrival)) continue;
+                    var landingDelay = penguinLandingDelayAfterTrigger +
+                        (trigger == 5 ? levelTwoFirstPenguinWarning : 0f);
+                    var quietStart = triggerArrival - ConveyorPackageMover.DropDuration + landingDelay - LevelTwoPreLandingQuietSeconds;
+                    var quietEnd = triggerArrival + landingDelay +
+                        GetPenguinPauseDuration(spawner, branch) + FallSafetyMargin;
+                    if (earliestFall >= quietEnd || latestFall < quietStart) continue;
+                    retryAfterQuiet = Mathf.Max(retryAfterQuiet, quietEnd);
+                    if (earliestFall < quietStart)
+                        latestFall = Mathf.Min(latestFall, quietStart - DispatchSchedulingTolerance);
+                    else
+                    {
+                        earliestFall = quietEnd;
+                        latestFall = earliestFall + 0.8f;
+                    }
+                }
             }
 
             // The departure can be between the two route-specific bounds.
@@ -523,11 +610,16 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
                 // This branch is used only after many complete normal-plan
                 // attempts have failed. It prevents a single unlucky route
                 // combination from leaving the level without an ending.
-                if (!allowRecoveryTiming || !TryFindAvailableDispatchTime(
-                        spawner,
-                        earliestDispatch,
-                        float.PositiveInfinity,
-                        out dispatchTime))
+                if (mustFallDuringDescent) return;
+                var retryDispatch = Mathf.Max(earliestDispatch, retryAfterQuiet - travelTime);
+                var canRetryAfterQuiet = levelTwoPenguinPauses && !float.IsNegativeInfinity(retryAfterQuiet);
+                if (LevelProgression.CurrentLevel == 2 && !canRetryAfterQuiet) return;
+                var retryLimit = LevelProgression.CurrentLevel == 2
+                    ? retryDispatch + 0.8f
+                    : allowRecoveryTiming ? float.PositiveInfinity : retryDispatch + PenguinPauseSchedulingSlack;
+                if ((!allowRecoveryTiming && !canRetryAfterQuiet) ||
+                    !TryFindAvailableDispatchTime(spawner, retryDispatch,
+                        retryLimit, out dispatchTime))
                 {
                     return;
                 }
@@ -561,6 +653,8 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
 
     private bool IsSchedulingFirstPostPenguinPackage()
     {
+        if (levelTwoPenguinPauses)
+            return reservedPackageCount == 5 || reservedPackageCount == 15;
         return penguinPauseConfigured &&
                !penguinPauseReserved &&
                reservedPackageCount == penguinPauseTriggerPackageCount;
@@ -591,15 +685,16 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
             Time.time + DispatchSchedulingTolerance,
             lastActualDispatchTime + dispatchGap);
 
-        // Packages sharing a conveyor must preserve their departure order.
-        // Otherwise a following parcel could move that conveyor's physical
-        // flap before the preceding parcel has passed the branch split.
-        for (var index = 0; index < scheduledPackages.Count; index++)
+        // In Level 2 the shared approach permits a long-route parcel to
+        // depart first even when it is planned to land later. Actual dispatches
+        // remain sorted and separated by the global safety gap.
+        if (LevelProgression.CurrentLevel != 2)
         {
-            var reservation = scheduledPackages[index];
-            if (reservation.spawner == spawner)
+            for (var index = 0; index < scheduledPackages.Count; index++)
             {
-                candidate = Mathf.Max(candidate, reservation.dispatchTime + dispatchGap);
+                var reservation = scheduledPackages[index];
+                if (reservation.spawner == spawner)
+                    candidate = Mathf.Max(candidate, reservation.dispatchTime + dispatchGap);
             }
         }
 
@@ -714,6 +809,8 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
         if (DeliveredPackageCount < maximumPackagesPerRound)
         {
             DeliveredPackageCount++;
+            if (DeliveredPackageCount == maximumPackagesPerRound)
+                FactoryAudioController.FadeOutConveyorSound();
             PackageArrived?.Invoke(DeliveredPackageCount, Time.time);
         }
     }
