@@ -1,3 +1,4 @@
+using System.Collections;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
@@ -131,6 +132,14 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
             IsEnteringScore = true;
         }
 
+        if (state == OutcomeState.GameOverNoScore && Keyboard.current != null &&
+            (Keyboard.current.spaceKey.wasPressedThisFrame || Keyboard.current.enterKey.wasPressedThisFrame ||
+             Keyboard.current.numpadEnterKey.wasPressedThisFrame))
+        {
+            ReturnToMainMenu();
+            return;
+        }
+
         if ((state == OutcomeState.ScoreEntry || (state == OutcomeState.FinalScoreEntry && FinalActionsReady)) && Keyboard.current != null &&
             (Keyboard.current.enterKey.wasPressedThisFrame || Keyboard.current.numpadEnterKey.wasPressedThisFrame))
         {
@@ -158,13 +167,32 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
 
     private void AdvanceToNextLevel()
     {
-        // Advancing changes CurrentLevel immediately, while Unity loads the
-        // reused scene on the following frame. Hide this overlay first so a
-        // "Final Level" button cannot briefly redraw as "NEXT LEVEL" during
-        // that one-frame transition.
+        // Hide the action immediately so neither a double click nor Space can
+        // start another transition while the current sounds fade out.
         state = OutcomeState.Hidden;
+        SceneManager.sceneLoaded += RestoreAudioAfterSceneLoad;
+        StartCoroutine(AdvanceAfterAudioFade());
+    }
+
+    private IEnumerator AdvanceAfterAudioFade()
+    {
+        const float fadeDuration = 0.2f;
+        var elapsed = 0f;
+        while (elapsed < fadeDuration)
+        {
+            elapsed += Time.unscaledDeltaTime;
+            GameSoundToggle.SetTransitionGain(1f - Mathf.Clamp01(elapsed / fadeDuration));
+            yield return null;
+        }
+
         LevelProgression.Advance();
         SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
+    }
+
+    private static void RestoreAudioAfterSceneLoad(Scene scene, LoadSceneMode mode)
+    {
+        SceneManager.sceneLoaded -= RestoreAudioAfterSceneLoad;
+        GameSoundToggle.SetTransitionGain(1f);
     }
 
     private static void RestartCurrentLevel()
@@ -176,6 +204,12 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
     private static void RestartCampaign()
     {
         LevelProgression.RestartCampaign();
+        SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
+    }
+
+    private static void ReturnToMainMenu()
+    {
+        LevelProgression.ReturnToMainMenu();
         SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
     }
 
@@ -250,6 +284,10 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
         var finalHeadlineRect = new Rect(centreX - width * 0.5f, Mathf.Max(8f, Screen.height * 0.025f), width, 88f);
         var actionWidth = Mathf.Min(350f, Screen.width - 24f);
         var actionRect = new Rect(centreX - actionWidth * 0.5f, headlineRect.y + 86f, actionWidth, 48f);
+        var restartWidth = Mathf.Min(actionWidth, buttonStyle.CalcSize(new GUIContent(restartLabel)).x + 20f);
+        var restartRect = new Rect(centreX - restartWidth * 0.5f, actionRect.y, restartWidth, actionRect.height);
+        var menuWidth = Mathf.Min(actionWidth, buttonStyle.CalcSize(new GUIContent("MAIN MENU")).x + 20f);
+        var menuRect = new Rect(centreX - menuWidth * 0.5f, actionRect.y, menuWidth, actionRect.height);
         switch (state)
         {
             case OutcomeState.Completed:
@@ -261,7 +299,9 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
                 var nextLabel = LevelProgression.CurrentLevel == 4
                     ? "FINAL LEVEL"
                     : nextLevelLabel;
-                if (GUI.Button(actionRect, nextLabel, buttonStyle))
+                var nextWidth = Mathf.Min(actionWidth, buttonStyle.CalcSize(new GUIContent(nextLabel)).x + 20f);
+                var nextRect = new Rect(centreX - nextWidth * 0.5f, actionRect.y, nextWidth, actionRect.height);
+                if (GUI.Button(nextRect, nextLabel, buttonStyle))
                 {
                     AdvanceToNextLevel();
                 }
@@ -269,14 +309,14 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
             }
             case OutcomeState.Failed:
                 GUI.Label(headlineRect, failedLabel, headlineStyle);
-                if (GUI.Button(actionRect, restartLabel, buttonStyle))
+                if (GUI.Button(restartRect, restartLabel, buttonStyle))
                 {
                     RestartCurrentLevel();
                 }
                 break;
             case OutcomeState.FinalRestart:
                 GUI.Label(headlineRect, completedLabel, headlineStyle);
-                if (GUI.Button(actionRect, restartLabel, buttonStyle))
+                if (GUI.Button(restartRect, restartLabel, buttonStyle))
                 {
                     RestartCampaign();
                 }
@@ -320,10 +360,9 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
                 break;
             case OutcomeState.GameOverNoScore:
                 GUI.Label(headlineRect, gameOverLabel, headlineStyle);
-                if (GUI.Button(actionRect, "MAIN MENU", buttonStyle))
+                if (GUI.Button(menuRect, "MAIN MENU", buttonStyle))
                 {
-                    LevelProgression.ReturnToMainMenu();
-                    SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
+                    ReturnToMainMenu();
                 }
                 break;
         }

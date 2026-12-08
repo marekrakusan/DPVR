@@ -4,8 +4,8 @@ using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
 
 /// <summary>
-/// Lets a tester jump directly to a round by typing skip2, skip3, skip4 or
-/// skip5, choose a forklift finish with col2 through col5, or enable
+/// Lets a tester jump directly to a round by typing skip1 through skip5,
+/// choose a forklift finish with col2 through col5, or enable
 /// automatic package catches with boxin while the game view has keyboard
 /// focus. No visible input field is created, so ordinary play remains
 /// unchanged.
@@ -90,7 +90,11 @@ public sealed class LevelSkipInput : MonoBehaviour
                 MaximumBufferedCharacters);
         }
 
-        if (typedCharacters.EndsWith("skip2", StringComparison.Ordinal))
+        if (typedCharacters.EndsWith("skip1", StringComparison.Ordinal))
+        {
+            SkipToLevel(1);
+        }
+        else if (typedCharacters.EndsWith("skip2", StringComparison.Ordinal))
         {
             SkipToLevel(2);
         }

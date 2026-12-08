@@ -103,6 +103,21 @@ public sealed class GamePauseOverlay : MonoBehaviour
             return;
         }
 
+        // Keep the entire pause menu above the final fade and all game text.
+        var previousDepth = GUI.depth;
+        GUI.depth = -100;
+        try
+        {
+            DrawPauseMenu();
+        }
+        finally
+        {
+            GUI.depth = previousDepth;
+        }
+    }
+
+    private void DrawPauseMenu()
+    {
         var previousColor = GUI.color;
         GUI.color = new Color(0f, 0f, 0f, 0.38f);
         GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), Texture2D.whiteTexture);

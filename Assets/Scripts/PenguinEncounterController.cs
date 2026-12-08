@@ -4,7 +4,7 @@ using UnityEngine;
 
 /// <summary>
 /// Creates one penguin encounter from Level 2 onward. Its descent is planned
-/// from the fifteenth parcel's expected arrival, then aligned to the real
+/// from the trigger parcel's expected arrival, then aligned to the real
 /// arrival without interrupting the visible descent.
 /// </summary>
 [DisallowMultipleComponent]
@@ -117,6 +117,8 @@ public sealed class PenguinEncounterController : MonoBehaviour
     private bool penguinPauseConfigured;
     private bool escapeRunFinishesEncounter;
     private bool triggerPackageArrivalObserved;
+    private bool levelThreeExtraPenguinStarted;
+    private readonly HashSet<int> spawnedLevelFourExtraPenguins = new();
     private ConveyorDropCoordinator arrivalEventCoordinator;
     // The two supplementary Level-5 penguins are independent encounters.
     // They do not reserve belt pauses, but can be rescued for extra speed.
@@ -145,10 +147,15 @@ public sealed class PenguinEncounterController : MonoBehaviour
         Mathf.Max(0, LevelProgression.CurrentLevel - FirstPenguinLevel));
     private float EffectiveLandingDelayAfterTrigger =>
         landingDelayAfterTriggerPackage * EncounterTimingMultiplier;
+    private int EffectiveTriggerPackage =>
+        LevelProgression.CurrentLevel == 3 || LevelProgression.CurrentLevel == 4
+            ? 7 : triggerDeliveredPackageCount;
     private float EffectiveLowerConveyorLandingPause =>
-        lowerConveyorLandingPause * EncounterTimingMultiplier;
+        Mathf.Max(0f, lowerConveyorLandingPause * EncounterTimingMultiplier -
+            (LevelProgression.CurrentLevel == 3 ? 2f : LevelProgression.CurrentLevel == 4 ? 2.5f : 0f));
     private float EffectiveUpperConveyorLandingPause =>
-        upperConveyorLandingPause * EncounterTimingMultiplier;
+        Mathf.Max(0f, upperConveyorLandingPause * EncounterTimingMultiplier -
+            (LevelProgression.CurrentLevel == 3 ? 2f : LevelProgression.CurrentLevel == 4 ? 2.5f : 0f));
 
     private void Awake()
     {
@@ -191,6 +198,11 @@ public sealed class PenguinEncounterController : MonoBehaviour
 
         ResolveReferences();
         UpdateSpeedBonusSign();
+        if (LevelProgression.CurrentLevel == 4)
+        {
+            TryPlanLevelFourExtraPenguin(15);
+            TryPlanLevelFourExtraPenguin(23);
+        }
         if (LevelProgression.CurrentLevel == 2)
         {
             TryPreannounceLevelTwoWarning();
@@ -258,7 +270,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
             return;
         }
 
-        if (coordinator.TryGetExpectedArrivalTime(triggerDeliveredPackageCount, out var expectedArrivalAt))
+        if (coordinator.TryGetExpectedArrivalTime(EffectiveTriggerPackage, out var expectedArrivalAt))
         {
             var plannedLandingAt = expectedArrivalAt + EffectiveLandingDelayAfterTrigger;
             var plannedDescentAt = plannedLandingAt - descentDuration;
@@ -272,8 +284,8 @@ public sealed class PenguinEncounterController : MonoBehaviour
 
         // A fallback only matters if a scene is configured without the
         // shared scheduler. In the authored yard, the schedule is available
-        // long before package fifteen reaches its discharge point.
-        if (coordinator.DeliveredPackageCount >= triggerDeliveredPackageCount)
+        // long before the trigger parcel reaches its discharge point.
+        if (coordinator.DeliveredPackageCount >= EffectiveTriggerPackage)
         {
             BeginTarget(Time.time, Time.time + EffectiveLandingDelayAfterTrigger);
             SpawnPenguin();
@@ -885,7 +897,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
         if (!IsPrimaryEncounterEnabledForCurrentLevel) return;
 
         coordinator.ConfigurePenguinLandingPause(
-            triggerDeliveredPackageCount,
+            EffectiveTriggerPackage,
             EffectiveLandingDelayAfterTrigger,
             EffectiveLowerConveyorLandingPause,
             EffectiveUpperConveyorLandingPause);
@@ -918,6 +930,19 @@ public sealed class PenguinEncounterController : MonoBehaviour
     private void OnPackageArrived(int packageOrdinal, float arrivedAt)
     {
         TryStartLevelFiveBonusPenguin(packageOrdinal);
+        // A missing schedule should not prevent a Level 4 bonus penguin.
+        if (LevelProgression.CurrentLevel == 4 && (packageOrdinal == 15 || packageOrdinal == 23))
+            StartLevelFourExtraPenguin(packageOrdinal);
+        if (LevelProgression.CurrentLevel == 3 && packageOrdinal == 18 &&
+            !levelThreeExtraPenguinStarted && penguinPrefab != null)
+        {
+            var position = FindLevelFiveBonusLandingPosition();
+            if (position.HasValue)
+            {
+                levelThreeExtraPenguinStarted = true;
+                StartCoroutine(DropLevelFiveBonusPenguin(position.Value, packageOrdinal));
+            }
+        }
         if (LevelProgression.CurrentLevel == 2)
         {
             TryStartLevelTwoPenguin(packageOrdinal);
@@ -931,7 +956,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
             return;
         }
 
-        if (packageOrdinal != triggerDeliveredPackageCount || triggerPackageArrivalObserved)
+        if (packageOrdinal != EffectiveTriggerPackage || triggerPackageArrivalObserved)
         {
             return;
         }
@@ -942,7 +967,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
 
         // The expected time begins the descent early. The actual event only
         // retimes the endpoint: restarting descent from the current pose
-        // would visibly brake the penguin for a frame when box 15 arrives.
+        // would visibly brake the penguin for a frame when the trigger box arrives.
         switch (state)
         {
             case State.Waiting:
@@ -956,6 +981,28 @@ public sealed class PenguinEncounterController : MonoBehaviour
             case State.Descending:
                 break;
         }
+    }
+
+    private void TryPlanLevelFourExtraPenguin(int packageOrdinal)
+    {
+        if (coordinator == null || penguinPrefab == null ||
+            spawnedLevelFourExtraPenguins.Contains(packageOrdinal) ||
+            !coordinator.TryGetExpectedArrivalTime(packageOrdinal, out var arrival)) return;
+
+        // Start the five-second descent early, so touchdown follows this
+        // particular package instead of several later packages.
+        var touchdown = arrival + EffectiveLandingDelayAfterTrigger;
+        if (Time.time >= touchdown - ExtraPenguinDescentDuration)
+            StartLevelFourExtraPenguin(packageOrdinal);
+    }
+
+    private void StartLevelFourExtraPenguin(int packageOrdinal)
+    {
+        if (spawnedLevelFourExtraPenguins.Contains(packageOrdinal) || penguinPrefab == null) return;
+        var position = FindLevelFiveBonusLandingPosition();
+        if (!position.HasValue) return;
+        spawnedLevelFourExtraPenguins.Add(packageOrdinal);
+        StartCoroutine(DropLevelFiveBonusPenguin(position.Value, packageOrdinal));
     }
 
     private void TryPreannounceLevelTwoWarning()

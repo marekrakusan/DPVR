@@ -4,6 +4,7 @@ using UnityEngine;
 public static class GameSoundToggle
 {
     private static bool muted;
+    private static float transitionGain = 1f;
     private static Texture2D speakerIcon;
     private static Texture2D mutedSpeakerIcon;
 
@@ -11,7 +12,19 @@ public static class GameSoundToggle
     private static void ResetForNewSession()
     {
         muted = false;
-        AudioListener.volume = 1f;
+        transitionGain = 1f;
+        ApplyVolume();
+    }
+
+    public static void SetTransitionGain(float gain)
+    {
+        transitionGain = Mathf.Clamp01(gain);
+        ApplyVolume();
+    }
+
+    private static void ApplyVolume()
+    {
+        AudioListener.volume = muted ? 0f : transitionGain;
     }
 
     public static void Draw(Rect rect)
@@ -19,7 +32,7 @@ public static class GameSoundToggle
         if (GUI.Button(rect, GUIContent.none, GUIStyle.none))
         {
             muted = !muted;
-            AudioListener.volume = muted ? 0f : 1f;
+            ApplyVolume();
         }
 
         if (speakerIcon == null) speakerIcon = CreateSpeakerIcon(false);

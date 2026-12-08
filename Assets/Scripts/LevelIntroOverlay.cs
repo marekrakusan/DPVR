@@ -44,7 +44,8 @@ public sealed class LevelIntroOverlay : MonoBehaviour
 
         if (LevelProgression.IsBestScoresVisible)
         {
-            if (keyboard.escapeKey.wasPressedThisFrame || keyboard.enterKey.wasPressedThisFrame || keyboard.spaceKey.wasPressedThisFrame)
+            if (keyboard.escapeKey.wasPressedThisFrame || keyboard.enterKey.wasPressedThisFrame ||
+                keyboard.numpadEnterKey.wasPressedThisFrame || keyboard.spaceKey.wasPressedThisFrame)
             {
                 LevelProgression.ShowBestScores(false);
             }

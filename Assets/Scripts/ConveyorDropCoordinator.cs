@@ -25,6 +25,9 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
     private const float PenguinPauseSchedulingSlack = 3f;
     private const float LevelTwoPreLandingQuietSeconds = 1f;
     private const float LevelTwoLatestParcelLeadSeconds = 3f;
+    // At Level 3 and 4 speeds the diverter needs time to turn after the preceding
+    // parcel passes the split before preparing the other branch.
+    private const float LevelThreeAndFourDiverterDispatchGap = 1.2f;
     // A complete round is planned before the first package leaves its
     // loading window. Retrying a random plan here prevents a locally valid
     // choice from later leaving no legal route for package 30.
@@ -264,7 +267,14 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
 
     private bool TryPlanEntireRound(bool useRecoveryTiming)
     {
-        for (var attempt = 0; attempt < FullRoundPlanningAttempts; attempt++)
+        // Give the tighter Level 3 and 4 cadence more chances before using
+        // recovery timing. Level 5 keeps its original retry budget.
+        var maxAttempts = !useRecoveryTiming && LevelProgression.CurrentLevel == 4
+            ? FullRoundPlanningAttempts * 16
+            : !useRecoveryTiming && LevelProgression.CurrentLevel == 3
+                ? FullRoundPlanningAttempts * 4
+                : FullRoundPlanningAttempts;
+        for (var attempt = 0; attempt < maxAttempts; attempt++)
         {
             ResetRoundPlan();
             allowRecoveryTiming = useRecoveryTiming;
@@ -468,9 +478,9 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
             return;
         }
 
-        if (LevelProgression.CurrentLevel == 2 && previousTransitionWasDiagonal &&
+        if ((LevelProgression.CurrentLevel == 2 || LevelProgression.CurrentLevel == 3 || LevelProgression.CurrentLevel == 4) && previousTransitionWasDiagonal &&
             IsDiagonalTransition(spawner, branch)) return;
-        if (LevelProgression.CurrentLevel >= 3 && scheduledDiagonalTransitions >= 1 &&
+        if (LevelProgression.CurrentLevel >= 5 && scheduledDiagonalTransitions >= 1 &&
             IsDiagonalTransition(spawner, branch)) return;
 
         if (hasSchedule && lastScheduledSpawner != null && scheduledLandingPlaneRun >= 4 &&
@@ -530,10 +540,11 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
             var maximumFallDelay = Mathf.Max(minimumFallDelay, maximumDelayBetweenFalls);
             var earliestFall = lastScheduledFallTime + minimumFallDelay;
             var latestFall = lastScheduledFallTime + maximumFallDelay;
-            if (LevelProgression.CurrentLevel == 2)
+            if (LevelProgression.CurrentLevel == 2 || LevelProgression.CurrentLevel == 3 || LevelProgression.CurrentLevel == 4)
             {
                 var targetDelay = (minimumFallDelay + maximumFallDelay) * 0.5f;
-                earliestFall = lastScheduledFallTime + Mathf.Max(minimumFallDelay, targetDelay - 0.4f);
+                var earlyAllowance = LevelProgression.CurrentLevel == 4 ? 0f : 0.4f;
+                earliestFall = lastScheduledFallTime + Mathf.Max(minimumFallDelay, targetDelay - earlyAllowance);
                 var extra = IsDiagonalTransition(spawner, branch) ? 1f : 0.4f;
                 latestFall = lastScheduledFallTime + targetDelay + extra;
             }
@@ -552,7 +563,9 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
                                   pauseDuration +
                                   FallSafetyMargin;
                 earliestFall = lastScheduledFallTime + Mathf.Max(minimumFallDelay, requiredGap);
-                latestFall = earliestFall + PenguinPauseSchedulingSlack;
+                // Keep the shorter Level 4 landing pause from accidentally
+                // stretching into a several-second scheduling gap.
+                latestFall = earliestFall + (LevelProgression.CurrentLevel == 4 ? 0.4f : PenguinPauseSchedulingSlack);
             }
 
             var retryAfterQuiet = float.NegativeInfinity;
@@ -603,6 +616,7 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
             var latestDispatch = latestFall - travelTime;
             if (!TryFindAvailableDispatchTime(
                     spawner,
+                    branch,
                     earliestDispatch,
                     latestDispatch,
                     out dispatchTime))
@@ -618,7 +632,7 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
                     ? retryDispatch + 0.8f
                     : allowRecoveryTiming ? float.PositiveInfinity : retryDispatch + PenguinPauseSchedulingSlack;
                 if ((!allowRecoveryTiming && !canRetryAfterQuiet) ||
-                    !TryFindAvailableDispatchTime(spawner, retryDispatch,
+                    !TryFindAvailableDispatchTime(spawner, branch, retryDispatch,
                         retryLimit, out dispatchTime))
                 {
                     return;
@@ -675,6 +689,7 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
     /// </summary>
     private bool TryFindAvailableDispatchTime(
         ConveyorBoxSpawner spawner,
+        ConveyorBranch branch,
         float earliestDispatchTime,
         float latestDispatchTime,
         out float dispatchTime)
@@ -685,10 +700,10 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
             Time.time + DispatchSchedulingTolerance,
             lastActualDispatchTime + dispatchGap);
 
-        // In Level 2 the shared approach permits a long-route parcel to
+        // In Levels 2 to 4 the shared approach permits a long-route parcel to
         // depart first even when it is planned to land later. Actual dispatches
         // remain sorted and separated by the global safety gap.
-        if (LevelProgression.CurrentLevel != 2)
+        if (LevelProgression.CurrentLevel != 2 && LevelProgression.CurrentLevel != 3 && LevelProgression.CurrentLevel != 4)
         {
             for (var index = 0; index < scheduledPackages.Count; index++)
             {
@@ -700,13 +715,20 @@ public sealed class ConveyorDropCoordinator : MonoBehaviour
 
         for (var index = 0; index < scheduledPackages.Count; index++)
         {
-            var reservedTime = scheduledPackages[index].dispatchTime;
-            if (candidate <= reservedTime - dispatchGap)
+            var reservation = scheduledPackages[index];
+            var reservedTime = reservation.dispatchTime;
+            var requiredGap = (LevelProgression.CurrentLevel == 3 || LevelProgression.CurrentLevel == 4) &&
+                              reservation.spawner == spawner && reservation.branch != branch
+                ? Mathf.Max(dispatchGap, LevelThreeAndFourDiverterDispatchGap)
+                : dispatchGap;
+            if (candidate <= reservedTime - requiredGap)
             {
+                // Later reservations can require a larger branch-change gap.
+                if (LevelProgression.CurrentLevel == 3 || LevelProgression.CurrentLevel == 4) continue;
                 break;
             }
 
-            candidate = Mathf.Max(candidate, reservedTime + dispatchGap);
+            candidate = Mathf.Max(candidate, reservedTime + requiredGap);
         }
 
         if (candidate > latestDispatchTime + DispatchSchedulingTolerance)

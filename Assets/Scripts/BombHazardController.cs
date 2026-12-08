@@ -129,6 +129,7 @@ public sealed class BombHazardController : MonoBehaviour
     private Material scorchMaterial;
     private BombPlan[] plans;
     private readonly HashSet<int> startedPlans = new();
+    private readonly List<Vector3> selectedImpactPositions = new();
     private int levelFiveBombSequence;
     // Markers, falling bombs, flashes and scorch marks are deliberately
     // runtime-only. Tracking their roots makes it possible to remove every
@@ -381,9 +382,8 @@ public sealed class BombHazardController : MonoBehaviour
         {
             // Each complete six-strike wave puts two bombs in the usable
             // courtyard, one directly on a conveyor, and one on each
-            // building: main hall, left hall and right hall. The individual
-            // target grids have far more cells than a normal round uses, so
-            // no two bombs share a position.
+            // building: main hall, left hall and right hall. Each strike
+            // chooses a fresh random position within its assigned area.
             StartCoroutine(DropBomb(GetLevelFiveBombPlan(levelFiveBombSequence)));
             levelFiveBombSequence++;
             yield return new WaitForSeconds(Random.Range(1f, 3f));
@@ -586,36 +586,69 @@ public sealed class BombHazardController : MonoBehaviour
 
     private Vector3 GetSafeCandidatePosition(BombPlan plan)
     {
-        // The Level-3/4 authored patterns are unchanged.  Only the endless
-        // Level-5 barrage needs to route around moving or waiting trucks.
-        if (LevelProgression.CurrentLevel != 5)
-        {
-            return GetCandidatePosition(plan);
-        }
-
-        const int maxAttempts = 96;
+        // Keep the planned target type and timing, but randomize the point
+        // within its area on every attempt and avoid repeating recent points.
+        // Level 5 additionally routes ordinary strikes around both trucks.
+        const int maxAttempts = 128;
+        const float minimumSeparation = 0.4f;
+        var avoidTrucks = LevelProgression.CurrentLevel == 5;
+        var hasSafeFallback = false;
+        var safeFallback = Vector3.zero;
         for (var attempt = 0; attempt < maxAttempts; attempt++)
         {
             var candidatePlan = new BombPlan(
                 plan.PackageOrdinal,
                 plan.Target,
-                plan.Variant + attempt);
+                Random.Range(0, 192));
             var candidate = GetCandidatePosition(candidatePlan);
-            if (!IsInsideAnyTruckExclusion(candidate))
+            var jitter = plan.Target == TargetKind.Conveyor ? new Vector2(0.06f, 0.7f)
+                : plan.Target == TargetKind.FixedYard ? new Vector2(0.8f, 0.8f)
+                : new Vector2(0.25f, 0.25f);
+            candidate.x += Random.Range(-jitter.x, jitter.x);
+            candidate.z += Random.Range(-jitter.y, jitter.y);
+
+            if (avoidTrucks && IsInsideAnyTruckExclusion(candidate)) continue;
+            if (!hasSafeFallback)
             {
+                safeFallback = candidate;
+                hasSafeFallback = true;
+            }
+
+            var distinct = true;
+            foreach (var previous in selectedImpactPositions)
+            {
+                var dx = candidate.x - previous.x;
+                var dz = candidate.z - previous.z;
+                if (dx * dx + dz * dz < minimumSeparation * minimumSeparation)
+                {
+                    distinct = false;
+                    break;
+                }
+            }
+            if (distinct)
+            {
+                selectedImpactPositions.Add(candidate);
                 return candidate;
             }
         }
 
-        // A custom scene could shrink one of the individual target grids
-        // until its cells are all occupied. In that exceptional case, use
-        // the large Level-5 yard grid instead of ever putting an ordinary
-        // bomb on a truck.
+        // Saturated areas can eventually run out of widely spaced points in
+        // a long Level-5 barrage. Prefer another safe randomized point in the
+        // same area, even if it is close to an earlier impact.
+        if (hasSafeFallback)
+        {
+            selectedImpactPositions.Add(safeFallback);
+            return safeFallback;
+        }
+
+        // A player-edited layout can make an entire target area unsafe. Use
+        // the yard only in that exceptional case, never an occupied truck.
         for (var fallbackVariant = 0; fallbackVariant < 192; fallbackVariant++)
         {
-            var fallback = GetLevelFiveYardPosition(plan.Variant + fallbackVariant);
+            var fallback = GetLevelFiveYardPosition(Random.Range(0, 192));
             if (!IsInsideAnyTruckExclusion(fallback))
             {
+                selectedImpactPositions.Add(fallback);
                 return fallback;
             }
         }
