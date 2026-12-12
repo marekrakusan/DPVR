@@ -105,44 +105,46 @@ public sealed class GamePauseOverlay : MonoBehaviour
 
         // Keep the entire pause menu above the final fade and all game text.
         var previousDepth = GUI.depth;
+        var previousMatrix = GUI.matrix;
         GUI.depth = -100;
         try
         {
+            var previousColor = GUI.color;
+            GUI.color = new Color(0f, 0f, 0f, 0.38f);
+            GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), Texture2D.whiteTexture);
+            GUI.color = previousColor;
+            GUI.matrix = GameMenuLayout.Matrix;
             DrawPauseMenu();
         }
         finally
         {
+            GUI.matrix = previousMatrix;
             GUI.depth = previousDepth;
         }
     }
 
     private void DrawPauseMenu()
     {
-        var previousColor = GUI.color;
-        GUI.color = new Color(0f, 0f, 0f, 0.38f);
-        GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), Texture2D.whiteTexture);
-        GUI.color = previousColor;
-
-        var width = Mathf.Min(360f, Screen.width * 0.55f);
-        var centreX = Screen.width * 0.5f;
-        var centreY = Screen.height * 0.5f;
+        var width = Mathf.Min(360f, GameMenuLayout.ReferenceWidth * 0.55f);
+        var centreX = GameMenuLayout.ReferenceWidth * 0.5f;
+        var centreY = GameMenuLayout.ReferenceHeight * 0.5f;
         var headlineStyle = new GUIStyle(GUI.skin.label)
         {
             alignment = TextAnchor.MiddleCenter,
-            fontSize = Mathf.RoundToInt(Mathf.Clamp(Screen.height * 0.058f, 30f, 54f)),
+            fontSize = Mathf.RoundToInt(Mathf.Clamp(GameMenuLayout.ReferenceHeight * 0.058f, 30f, 54f)),
             fontStyle = FontStyle.Bold,
             normal = { textColor = Color.white },
         };
         var buttonStyle = new GUIStyle(GUI.skin.button)
         {
             alignment = TextAnchor.MiddleCenter,
-            fontSize = Mathf.RoundToInt(Mathf.Clamp(Screen.height * 0.030f, 17f, 28f)),
+            fontSize = Mathf.RoundToInt(Mathf.Clamp(GameMenuLayout.ReferenceHeight * 0.030f, 17f, 28f)),
             fontStyle = FontStyle.Bold,
             padding = new RectOffset(12, 12, 8, 8),
         };
 
-        const float buttonWidth = 270f;
-        const float sidePadding = 26f;
+        const float buttonWidth = GameMenuLayout.PauseButtonWidth;
+        const float sidePadding = GameMenuLayout.PauseSidePadding;
         var panelWidth = buttonWidth + sidePadding * 2f;
         var panel = new Rect(centreX - panelWidth * 0.5f, centreY - 140f, panelWidth, 326f);
         DrawDarkPanel(panel);

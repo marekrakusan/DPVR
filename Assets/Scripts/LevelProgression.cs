@@ -42,6 +42,10 @@ public static class LevelProgression
     private sealed class ScoreTable { public ScoreEntry[] entries; }
 
     private const string ScoreTableKey = "DPVR.BestScores";
+    private const string ScoreTableBackupKey = "DPVR.BestScores.BeforeEditorImport";
+    // Identifies the existing Mac build's old table without overwriting
+    // unrelated players' already-saved results on other installations.
+    private const string PreviousBuildScoreHash = "f89d7a858d468bfc8187a5c0bd4a74ed24569e53bd6255e630d168798cd00718";
     private static ScoreEntry[] scoreTable;
 
     public static int CurrentLevel => currentLevel;
@@ -275,8 +279,38 @@ public static class LevelProgression
     {
         if (scoreTable != null) return;
         var saved = PlayerPrefs.GetString(ScoreTableKey, string.Empty);
+        saved = ImportDefaultScoresForBuild(saved);
         var parsed = string.IsNullOrEmpty(saved) ? null : JsonUtility.FromJson<ScoreTable>(saved);
         scoreTable = parsed?.entries ?? System.Array.Empty<ScoreEntry>();
+    }
+
+    private static string ImportDefaultScoresForBuild(string saved)
+    {
+#if UNITY_EDITOR
+        return saved;
+#else
+        var defaults = Resources.Load<TextAsset>("DefaultBestScores");
+        if (defaults == null || string.IsNullOrWhiteSpace(defaults.text)) return saved;
+
+        var hasSavedScores = !string.IsNullOrEmpty(saved);
+        if (hasSavedScores)
+        {
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                var bytes = System.Text.Encoding.UTF8.GetBytes(saved);
+                var hash = System.BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+                if (hash != PreviousBuildScoreHash) return saved;
+            }
+        }
+
+        var imported = defaults.text.Trim();
+        var parsed = JsonUtility.FromJson<ScoreTable>(imported);
+        if (parsed?.entries == null) return saved;
+        if (hasSavedScores) PlayerPrefs.SetString(ScoreTableBackupKey, saved);
+        PlayerPrefs.SetString(ScoreTableKey, imported);
+        PlayerPrefs.Save();
+        return imported;
+#endif
     }
 
     // Runs once when a new Play session starts, including projects configured

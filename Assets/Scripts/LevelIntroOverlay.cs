@@ -11,8 +11,8 @@ public sealed class LevelIntroOverlay : MonoBehaviour
     // Every menu is drawn inside a single landscape design area and then
     // uniformly scaled.  This prevents tall standalone-player windows from
     // stretching the vertical gaps between buttons and headings.
-    private const float MenuReferenceWidth = 960f;
-    private const float MenuReferenceHeight = 540f;
+    private const float MenuReferenceWidth = GameMenuLayout.ReferenceWidth;
+    private const float MenuReferenceHeight = GameMenuLayout.ReferenceHeight;
     [Min(0.1f)] public float duration = 3f;
     public string levelLabel = "Level 1";
     public string objectiveLabel = "25/30\nto pass";
@@ -99,9 +99,23 @@ public sealed class LevelIntroOverlay : MonoBehaviour
             return;
         }
 
-        var width = Mathf.Min(420f, Screen.width * 0.55f);
-        var centreX = Screen.width * 0.5f;
-        var centreY = Screen.height * 0.5f;
+        var previousMatrix = GUI.matrix;
+        GUI.matrix = GameMenuLayout.Matrix;
+        try
+        {
+            DrawLevelIntro();
+        }
+        finally
+        {
+            GUI.matrix = previousMatrix;
+        }
+    }
+
+    private void DrawLevelIntro()
+    {
+        var width = Mathf.Min(420f, GameMenuLayout.ReferenceWidth * 0.55f);
+        var centreX = GameMenuLayout.ReferenceWidth * 0.5f;
+        var centreY = GameMenuLayout.ReferenceHeight * 0.5f;
 
         // The objective is intentionally shown directly on the scene.  A
         // background panel made the short introduction look like a dialog and
@@ -111,13 +125,13 @@ public sealed class LevelIntroOverlay : MonoBehaviour
         var levelStyle = new GUIStyle(GUI.skin.label)
         {
             alignment = TextAnchor.MiddleCenter,
-            fontSize = Mathf.RoundToInt(Mathf.Clamp(Screen.height * 0.061f, 32f, 56f)),
+            fontSize = Mathf.RoundToInt(Mathf.Clamp(GameMenuLayout.ReferenceHeight * 0.061f, 32f, 56f)),
             fontStyle = FontStyle.Bold,
             normal = { textColor = Color.white },
         };
         var objectiveStyle = new GUIStyle(levelStyle)
         {
-            fontSize = Mathf.RoundToInt(Mathf.Clamp(Screen.height * 0.039f, 22f, 36f)),
+            fontSize = Mathf.RoundToInt(Mathf.Clamp(GameMenuLayout.ReferenceHeight * 0.039f, 22f, 36f)),
             fontStyle = FontStyle.Normal,
         };
 
@@ -128,12 +142,7 @@ public sealed class LevelIntroOverlay : MonoBehaviour
     private void DrawMainMenu()
     {
         var previousMatrix = GUI.matrix;
-        var scale = Mathf.Min(Screen.width / MenuReferenceWidth, Screen.height / MenuReferenceHeight);
-        var offset = new Vector3(
-            (Screen.width - MenuReferenceWidth * scale) * 0.5f,
-            (Screen.height - MenuReferenceHeight * scale) * 0.5f,
-            0f);
-        GUI.matrix = Matrix4x4.TRS(offset, Quaternion.identity, new Vector3(scale, scale, 1f));
+        GUI.matrix = GameMenuLayout.Matrix;
 
         try
         {
@@ -212,11 +221,9 @@ public sealed class LevelIntroOverlay : MonoBehaviour
         const float buttonStep = 64f;
         var lastButtonY = firstButtonY + buttonStep * (MainMenuOptionCount - 1);
         const float verticalPadding = 30f;
-        // Pause is drawn in screen pixels while this menu uses a scaled
-        // reference canvas, so convert before comparing their widths.
-        var scale = Mathf.Min(Screen.width / MenuReferenceWidth, Screen.height / MenuReferenceHeight);
-        var pausePanelWidth = Mathf.Min(360f, Screen.width * 0.55f) + 48f;
-        var mainPanelWidth = pausePanelWidth * 1.2f / Mathf.Max(0.001f, scale);
+        // Both menus use the same reference canvas, so their widths and
+        // labels stay proportional at every screen resolution.
+        var mainPanelWidth = GameMenuLayout.PausePanelWidth * 1.2f;
         var mainButtonWidth = Mathf.Min(width, Mathf.Max(1f, mainPanelWidth - 52f));
         var mainX = (MenuReferenceWidth - mainButtonWidth) * 0.5f;
         var mainPanel = new Rect(

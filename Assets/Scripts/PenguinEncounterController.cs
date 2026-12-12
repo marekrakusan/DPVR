@@ -420,6 +420,12 @@ public sealed class PenguinEncounterController : MonoBehaviour
     {
         if (forklift == null || penguin == null) { state = State.Finished; return; }
 
+        if (escapeFootPivot != null)
+        {
+            penguin.transform.SetParent(null, true);
+            DestroyRuntime(escapeFootPivot.gameObject);
+            escapeFootPivot = null;
+        }
         PlayPenguinBoarding();
         boardStart = penguin.transform.position;
         var seat = driverSeatAnchor != null ? driverSeatAnchor : forklift.transform;
@@ -501,6 +507,11 @@ public sealed class PenguinEncounterController : MonoBehaviour
     private void UpdateEscaping()
     {
         if (penguin == null || escapeFootPivot == null) { state = State.Finished; return; }
+        if (!GamePauseOverlay.IsPaused && Time.timeScale > 0f && TouchesForklift())
+        {
+            BeginBoarding();
+            return;
+        }
         stateElapsed += Time.deltaTime;
         var toDestination = escapeDestination - escapeFootPosition;
         toDestination.y = 0f;
@@ -1139,7 +1150,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
         }
 
         levelFiveBonusPenguins.Remove(extraPenguin);
-        yield return StartCoroutine(EscapeLevelFiveBonusPenguin(extraPenguin, groundedPosition, baseRotation));
+        yield return StartCoroutine(EscapeLevelFiveBonusPenguin(extraPenguin, groundedPosition, baseRotation, packageOrdinal));
     }
 
     private Vector3? FindLevelFiveBonusLandingPosition()
@@ -1282,7 +1293,7 @@ public sealed class PenguinEncounterController : MonoBehaviour
         return position;
     }
 
-    private IEnumerator EscapeLevelFiveBonusPenguin(GameObject bonusPenguin, Vector3 groundedPosition, Quaternion baseRotation)
+    private IEnumerator EscapeLevelFiveBonusPenguin(GameObject bonusPenguin, Vector3 groundedPosition, Quaternion baseRotation, int packageOrdinal)
     {
         if (bonusPenguin == null)
         {
@@ -1299,6 +1310,11 @@ public sealed class PenguinEncounterController : MonoBehaviour
         var runScale = bonusPenguin.transform.localScale;
         while (bonusPenguin != null && HorizontalDistanceSquared(runPosition, runDestination) > escapeArrivalTolerance * escapeArrivalTolerance)
         {
+            if (!GamePauseOverlay.IsPaused && Time.timeScale > 0f && TouchesForklift(bonusPenguin.transform))
+            {
+                yield return StartCoroutine(BoardLevelFiveBonusPenguin(bonusPenguin, baseRotation, packageOrdinal));
+                yield break;
+            }
             var direction = runDestination - runPosition;
             direction.y = 0f;
             runPosition = Vector3.MoveTowards(runPosition, runDestination, escapeSpeed * Time.deltaTime);
@@ -1312,6 +1328,14 @@ public sealed class PenguinEncounterController : MonoBehaviour
 
         if (bonusPenguin == null)
         {
+            yield break;
+        }
+
+        // Check the final step too: it may have ended the run right beside
+        // the forklift, before the next iteration can test contact.
+        if (!GamePauseOverlay.IsPaused && Time.timeScale > 0f && TouchesForklift(bonusPenguin.transform))
+        {
+            yield return StartCoroutine(BoardLevelFiveBonusPenguin(bonusPenguin, baseRotation, packageOrdinal));
             yield break;
         }
 

@@ -255,19 +255,33 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
             return;
         }
 
-        var width = Mathf.Min(540f, Screen.width * 0.70f);
-        var centreX = Screen.width * 0.5f;
-        var centreY = Screen.height * 0.5f;
+        var previousMatrix = GUI.matrix;
+        GUI.matrix = GameMenuLayout.Matrix;
+        try
+        {
+            DrawOutcomeContents();
+        }
+        finally
+        {
+            GUI.matrix = previousMatrix;
+        }
+    }
+
+    private void DrawOutcomeContents()
+    {
+        var width = Mathf.Min(540f, GameMenuLayout.ReferenceWidth * 0.70f);
+        var centreX = GameMenuLayout.ReferenceWidth * 0.5f;
+        var centreY = GameMenuLayout.ReferenceHeight * 0.5f;
         var headlineStyle = new GUIStyle(GUI.skin.label)
         {
             alignment = TextAnchor.MiddleCenter,
-            fontSize = Mathf.RoundToInt(Mathf.Clamp(Screen.height * 0.058f, 30f, 54f)),
+            fontSize = Mathf.RoundToInt(Mathf.Clamp(GameMenuLayout.ReferenceHeight * 0.058f, 30f, 54f)),
             fontStyle = FontStyle.Bold,
             normal = { textColor = Color.white },
         };
         var restartStyle = new GUIStyle(headlineStyle)
         {
-            fontSize = Mathf.RoundToInt(Mathf.Clamp(Screen.height * 0.031f, 17f, 28f)),
+            fontSize = Mathf.RoundToInt(Mathf.Clamp(GameMenuLayout.ReferenceHeight * 0.031f, 17f, 28f)),
             fontStyle = FontStyle.Normal,
         };
 
@@ -281,8 +295,8 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
         };
 
         var headlineRect = new Rect(centreX - width * 0.5f, centreY - 44f, width, 88f);
-        var finalHeadlineRect = new Rect(centreX - width * 0.5f, Mathf.Max(8f, Screen.height * 0.025f), width, 88f);
-        var actionWidth = Mathf.Min(350f, Screen.width - 24f);
+        var finalHeadlineRect = new Rect(centreX - width * 0.5f, Mathf.Max(8f, GameMenuLayout.ReferenceHeight * 0.025f), width, 88f);
+        var actionWidth = Mathf.Min(350f, GameMenuLayout.ReferenceWidth - 24f);
         var actionRect = new Rect(centreX - actionWidth * 0.5f, headlineRect.y + 86f, actionWidth, 48f);
         var restartWidth = Mathf.Min(actionWidth, buttonStyle.CalcSize(new GUIContent(restartLabel)).x + 20f);
         var restartRect = new Rect(centreX - restartWidth * 0.5f, actionRect.y, restartWidth, actionRect.height);
@@ -347,10 +361,10 @@ public sealed class LevelOutcomeOverlay : MonoBehaviour
             }
             case OutcomeState.FinalCompletedNoScore:
                 GUI.Label(finalHeadlineRect, "Game completed", headlineStyle);
-                var finalMenuY = Screen.height * 0.75f;
+                var finalMenuY = GameMenuLayout.ReferenceHeight * 0.75f;
                 if (LevelFiveExteriorCameraController.TryGetFinalSignBottom(out var signBottom))
-                    finalMenuY = signBottom + 18f;
-                finalMenuY = Mathf.Clamp(finalMenuY, finalHeadlineRect.yMax + 8f, Screen.height - 48f);
+                    finalMenuY = GameMenuLayout.ScreenToReferenceY(signBottom) + 18f;
+                finalMenuY = Mathf.Clamp(finalMenuY, finalHeadlineRect.yMax + 8f, GameMenuLayout.ReferenceHeight - 48f);
                 var finalMenuRect = new Rect(centreX - 135f, finalMenuY, 270f, 40f);
                 if (FinalActionsReady && GUI.Button(finalMenuRect, "MAIN MENU", buttonStyle))
                 {
